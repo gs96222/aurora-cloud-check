@@ -1,0 +1,42 @@
+name: Collect readings
+
+# Every 15 minutes: pull the readings, score the forecast against the sensors, and publish the result
+# as a single commit on the data branch, which the page reads from raw.githubusercontent.com.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the last published data
+        run: git clone --quiet --depth 1 --branch data "$REMOTE" data-out || mkdir data-out
+
+      - name: Collect
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python3 collector/collect.py data-out
+
+      - name: Publish as one commit
+        run: |
+          cd data-out
+          rm -rf .git
+          git init --quiet --initial-branch data
+          git add --all
+          git -c user.name="aurora-collector" -c user.email="aurora-collector@users.noreply.github.com" \
+            commit --quiet --message "Readings $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push --quiet --force "$REMOTE" data
