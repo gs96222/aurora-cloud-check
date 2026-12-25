@@ -6,18 +6,19 @@
 <meta name="color-scheme" content="dark">
 <title>Aurora cloud check</title>
 <!--
-  Aurora cloud check, live version.
-  One self-contained file. Host it on any static web host (GitHub Pages, Netlify, your own server) and open it
-  in a browser. It calls three open weather services straight from the browser each time it loads:
+  Aurora cloud check. One self-contained page that calls open data services straight from the browser:
     - SMHI open data (Sweden): hourly cloud cover and cloud base from automatic stations
-    - Finnish Meteorological Institute open data: cloud cover every 10 minutes from automatic stations
-    - MET Norway Locationforecast: hourly cloud forecast (the data behind yr.no)
-  It must be served over http(s): MET Norway identifies browser apps by the Origin header, which a page opened
-  straight from a file does not send. To change the areas, edit PRESETS below.
+    - Finnish Meteorological Institute open data: cloud, visibility, temperature, dew point and wind every 10 minutes
+    - MET Norway Locationforecast: the hourly cloud forecast behind yr.no
+    - Open-Meteo Ensemble API: many runs of other models, for a chance of clear sky
+    - NOAA SWPC: Kp, solar wind and the OVATION aurora model
+  When a service refuses the browser, the page falls back on the snapshot that collector/collect.py publishes on
+  the repository's data branch. It must be served over http(s). To change the areas, edit PRESETS below and the
+  same list in collector/collect.py.
 -->
 <style>
 /* Plan: a night tool, so one dark theme that is easy on dark-adapted eyes. Teal marks open sky.
-   One column that reads on a phone: verdict, sensors, forecast grid. */
+   One column that reads on a phone: go or no go, sensors, forecast grid, track record. */
 :root{
   --bg:#0c111b; --panel:#141b29; --line:#26304a; --track:#212a3f; --fg:#d6dce8; --muted:#8d98ad;
   --open:#7fe0b5; --good:#7fe0b5; --mid:#e2b25a; --bad:#e58270;
@@ -44,23 +45,26 @@ button:disabled{opacity:.6;cursor:default}
 select:focus-visible,button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--open);outline-offset:2px}
 .status{font-variant-numeric:tabular-nums}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
-.verdict{display:flex;flex-direction:column;gap:12px;border-left:4px solid var(--line)}
-.is-closed{border-left-color:var(--bad)}
-.is-mixed,.is-unknown{border-left-color:var(--mid)}
-.is-open{border-left-color:var(--good)}
+.go{display:flex;flex-direction:column;gap:12px;border-left:4px solid var(--line)}
+.is-no{border-left-color:var(--bad)}
+.is-maybe{border-left-color:var(--mid)}
+.is-go{border-left-color:var(--good)}
 .kicker{color:var(--muted);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
-.v{max-width:38ch;font-size:20px;font-weight:500;line-height:1.3;text-wrap:balance}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:0}
-.facts div{display:flex;flex-direction:column;gap:2px}
-dt{color:var(--muted);font-size:13px}
+.v{max-width:36ch;font-size:20px;font-weight:500;line-height:1.3;text-wrap:balance}
+.facts{display:flex;flex-direction:column;gap:10px;margin:0}
+.facts div{display:grid;grid-template-columns:92px minmax(0,1fr);gap:2px 12px}
+dt{color:var(--muted);font-size:13px;padding-top:1px}
 dd{margin:0;font-variant-numeric:tabular-nums}
+.line{display:block}
+.line+.line{margin-top:4px}
+@media (max-width:460px){.facts div{grid-template-columns:minmax(0,1fr)}}
 section{display:flex;flex-direction:column;gap:8px}
 .list{display:flex;flex-direction:column}
 .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .row:last-child{border-bottom:1px solid var(--line)}
 .row-main{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
 .name{font-weight:600}
-.where,.detail{color:var(--muted);font-size:13px}
+.where,.detail,.trend{color:var(--muted);font-size:13px}
 .detail{text-align:right;font-variant-numeric:tabular-nums}
 .good{--sem:var(--good)} .mid{--sem:var(--mid)} .bad{--sem:var(--bad)}
 .pill{display:inline-flex;align-items:center;gap:6px;justify-self:end;padding:2px 10px 2px 6px;border:1px solid var(--sem,var(--line));border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap}
@@ -68,12 +72,15 @@ section{display:flex;flex-direction:column;gap:8px}
 .okta-ring{fill:none;stroke:currentColor;stroke-width:1.5}
 .okta-full{fill:currentColor;stroke:currentColor;stroke-width:1.5}
 .okta-fill{fill:currentColor}
-.okta-none{fill:none;stroke:currentColor;stroke-width:1.5;stroke-dasharray:2 2;opacity:.6}
-.strip{display:inline-flex;align-items:center;gap:3px;min-height:12px}
+.strip{display:inline-flex;flex-wrap:wrap;align-items:center;gap:3px;min-height:12px}
+.trend{margin-left:5px}
 .tone{color:var(--sem,inherit);font-weight:600}
 .old{color:var(--mid)}
 .empty,.err{color:var(--muted);font-size:13px;padding:10px 0}
 .err{color:var(--mid)}
+.seg{display:inline-flex;align-self:flex-start;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:36px;padding:6px 12px;font-size:13px;font-weight:500;color:var(--muted);background:transparent}
+.seg button[aria-pressed="true"]{background:var(--track);color:var(--fg);font-weight:600}
 .heat{position:relative;min-height:60px}
 .grid{display:grid;gap:2px 1px;align-items:center}
 .grid-label{padding-right:8px;font-size:13px;white-space:nowrap}
@@ -82,7 +89,7 @@ section{display:flex;flex-direction:column;gap:8px}
 .cell-day{opacity:.45}
 .cell-on{outline:2px solid var(--fg);outline-offset:-2px}
 .tick{display:flex;justify-content:center;height:16px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tip{position:absolute;z-index:2;max-width:min(270px,100%);padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#1b2436;box-shadow:0 6px 20px rgba(0,0,0,.45);font-size:13px;pointer-events:none}
+.tip{position:absolute;z-index:2;max-width:min(280px,100%);padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#1b2436;box-shadow:0 6px 20px rgba(0,0,0,.45);font-size:13px;pointer-events:none}
 .tip-h{font-weight:600}
 .tip-b{color:var(--muted);font-variant-numeric:tabular-nums}
 .legend{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
@@ -97,7 +104,7 @@ summary{cursor:pointer;font-weight:600}
 <main class="wrap">
   <header class="head">
     <h1>Aurora cloud check</h1>
-    <p class="sub">Live cloud readings around <span id="center-name">Haparanda</span>. Times are this device's local time.</p>
+    <p class="sub">Live sky and aurora readings around <span id="center-name">Haparanda</span>. Times are this device's local time.</p>
   </header>
 
   <div class="bar">
@@ -108,12 +115,14 @@ summary{cursor:pointer;font-weight:600}
   </div>
   <p class="status" id="status" aria-live="polite">Loading the readings.</p>
 
-  <section class="card verdict" id="verdict">
-    <p class="kicker">Sky right now</p>
-    <p class="v" id="verdict-text">Reading the sensors.</p>
+  <section class="card go" id="go">
+    <p class="kicker">Go or no go</p>
+    <p class="v" id="go-text">Reading the sensors.</p>
     <dl class="facts">
-      <div><dt id="near-label">Nearest sensor</dt><dd id="near-value">—</dd></div>
-      <div><dt id="fc-label">Forecast, this hour</dt><dd id="fc-value">—</dd></div>
+      <div><dt>Sky</dt><dd id="sky-value">—</dd></div>
+      <div><dt>Next hours</dt><dd id="next-value">—</dd></div>
+      <div><dt>Aurora</dt><dd id="aurora-value">—</dd></div>
+      <div><dt>Light</dt><dd id="light-value">—</dd></div>
     </dl>
   </section>
 
@@ -125,12 +134,22 @@ summary{cursor:pointer;font-weight:600}
 
   <section id="forecast-section">
     <h2>Forecast, hour by hour</h2>
-    <p class="note">Total cloud in MET Norway's forecast, starting at the current hour. Brighter squares mean more open sky, and faded columns are too light for aurora. Touch a square for its numbers.</p>
+    <p class="note">Starting at the current hour. Brighter squares mean more open sky, and faded columns are too light for aurora. Touch a square for its numbers.</p>
+    <div class="seg" role="group" aria-label="What the squares show">
+      <button type="button" id="view-cloud" aria-pressed="true">MET Norway cloud</button>
+      <button type="button" id="view-odds" aria-pressed="false">Chance of clear sky</button>
+    </div>
     <div class="heat" id="heat"><p class="empty">Loading.</p></div>
-    <div class="legend" aria-hidden="true"><span>Overcast</span><span class="legend-bar"></span><span>Clear</span></div>
+    <div class="legend" aria-hidden="true"><span id="legend-low">Overcast</span><span class="legend-bar"></span><span id="legend-high">Clear</span></div>
     <h3>Clearest dark hour at each place</h3>
-    <p class="note">The lowest cloud the forecast has while the sky is dark, and when it comes.</p>
+    <p class="note">The lowest cloud MET Norway has while the sky is dark, and the best odds of clear sky across the other models' runs.</p>
     <div class="list" id="clearest"><p class="empty">Loading.</p></div>
+  </section>
+
+  <section id="record-section">
+    <h2>How the forecast has done here</h2>
+    <p class="note">A background job compares each MET Norway forecast with what the nearest sensor then saw, over the last 14 days. Open means under 40% cloud forecast and 2 eighths or less seen. Closed means over 80% forecast and 6 eighths or more seen.</p>
+    <div class="list" id="record"><p class="empty">Loading.</p></div>
   </section>
 
   <details>
@@ -138,7 +157,9 @@ summary{cursor:pointer;font-weight:600}
     <div class="details-body">
       <p class="note">The sky words follow aviation use. Few clouds cover 1 to 2 eighths of the sky, scattered 3 to 4, broken 5 to 7, and overcast all 8. Hidden means fog or snow blocks the sensor's view of the sky.</p>
       <p class="note">A sensor speaks only for the sky above itself, and it can miss thin high cloud. The forecast fills the gaps, but it can miss holes in low cloud. When they disagree, trust the nearest sensor and your own eyes: a sharp moon means open sky.</p>
-      <p class="note">The page reloads its readings every 5 minutes while it is open. Data: <a href="https://www.smhi.se/data">SMHI</a>, <a href="https://en.ilmatieteenlaitos.fi/open-data">Finnish Meteorological Institute</a> and <a href="https://api.met.no/">MET Norway</a>, all under CC BY 4.0.</p>
+      <p class="note">Next hours is this page's own estimate. Trend compares a sensor's last half hour with an hour earlier. The upwind line assumes low cloud drifts a little to the right of the surface wind at nearly twice its speed, which is a rule of thumb. Chance of clear sky is the share of runs, from the ICON and ECMWF ensembles, with 25% cloud or less.</p>
+      <p class="note">Aurora uses NOAA's OVATION model, which looks 30 to 90 minutes ahead, plus the Kp index and the solar wind. The moon and the dark hours are worked out on this page.</p>
+      <p class="note">The page reloads its readings every 5 minutes while it is open. Data: <a href="https://www.smhi.se/data">SMHI</a>, <a href="https://en.ilmatieteenlaitos.fi/open-data">Finnish Meteorological Institute</a>, <a href="https://api.met.no/">MET Norway</a> and <a href="https://open-meteo.com/">Open-Meteo</a> under CC BY 4.0, and <a href="https://www.swpc.noaa.gov/">NOAA SWPC</a>.</p>
     </div>
   </details>
 </main>
@@ -146,7 +167,12 @@ summary{cursor:pointer;font-weight:600}
 <script>
 'use strict';
 
+// The repository whose data branch holds the collector's snapshot and the forecast track record.
+const REPO = 'gs96222/aurora-cloud-check';
+const SNAPSHOT = 'https://raw.githubusercontent.com/' + REPO + '/data/';
+
 // ---- Areas. Each has a centre and the places the forecast grid shows, as [name, latitude, longitude]. ----
+// The first place is the centre's own forecast. Keep this list in step with collector/collect.py.
 const PRESETS = [
   {id: 'haparanda', name: 'Haparanda', lat: 65.835, lon: 24.137, points: [
     ['Haparanda', 65.84, 24.14], ['Kukkolaforsen', 65.96, 24.04], ['Övertorneå', 66.38, 23.66], ['Kalix', 65.85, 23.14], ['Töre', 65.91, 22.65]]},
@@ -172,15 +198,19 @@ const MAX_SENSORS = 8;
 const HOUR = 3600e3, MIN = 60e3;
 const FRESH_MS = 100 * MIN;       // a reading older than this is marked old and not used for the verdict
 const DARK_BELOW = -8;            // sun elevation in degrees under which the sky is dark enough for aurora
+const CLEAR_MAX = 25;             // an ensemble run counts as clear at this much cloud or less, in percent
 const SKY = ['Clear', 'Few clouds', 'Scattered', 'Broken', 'Overcast'];
 const TONE = ['good', 'good', 'mid', 'bad', 'bad'];
+const WINDS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
 const NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const rad = (d) => d * Math.PI / 180, deg = (r) => r * 180 / Math.PI;
 const last = (a) => (Array.isArray(a) && a.length ? a[a.length - 1] : null);
+const fin = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const pct = (v) => (Number.isFinite(v) ? Math.round(v) + '%' : '–');
+const keyOf = (p) => p.lat.toFixed(2) + ',' + p.lon.toFixed(2);
 const fmtHM = new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 const fmtHMS = new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
 const fmtDay = new Intl.DateTimeFormat(undefined, {weekday: 'short'});
@@ -191,37 +221,50 @@ const clock = (ms) => {
   return d.toDateString() === new Date().toDateString() ? t : fmtDay.format(d) + ' ' + t;
 };
 
-// ---- Geometry ----
+// ---- Geometry, sun and moon ----
 function distKm(a, b) {
   const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lon - a.lon);
   const x = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
   return 2 * 6371 * Math.asin(Math.sqrt(x));
 }
-function compass(a, b) {
+function bearing(a, b) {
   const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lon - a.lon);
-  const brg = (deg(Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl))) + 360) % 360;
-  return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(brg / 45) % 8];
+  return (deg(Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl))) + 360) % 360;
 }
+const turn = (a, b) => Math.abs(((a - b + 540) % 360) - 180);       // the angle between two bearings
+const compass = (a, b) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(bearing(a, b) / 45) % 8];
 function whereText(centre, p) {
   const d = distKm(centre, p);
   if (d < 1.5) return 'here';
   return (d < 20 ? Math.round(d) : Math.round(d / 5) * 5) + ' km ' + compass(centre, p);
 }
-// Sun elevation in degrees, good to a fraction of a degree: enough to tell dark hours from light ones.
-function sunElevation(ms, lat, lon) {
+// Where the sun and moon stand, good to about a degree: enough to tell dark from light and a high moon from a low one.
+function sky(ms, lat, lon) {
   const d = ms / 86400e3 - 10957.5;                        // days since 2000-01-01 12:00 UTC
-  const g = rad(357.529 + 0.98560028 * d), q = 280.459 + 0.98564736 * d;
-  const L = rad(q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g));
-  const e = rad(23.439 - 0.00000036 * d);
-  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
-  const gmst = 18.697374558 + 24.06570982441908 * d;       // hours
-  const ha = rad(gmst * 15 + lon) - ra;
-  return deg(Math.asin(Math.sin(rad(lat)) * Math.sin(dec) + Math.cos(rad(lat)) * Math.cos(dec) * Math.cos(ha)));
+  const e = rad(23.439 - 0.00000036 * d), gmst = 18.697374558 + 24.06570982441908 * d;
+  const alt = (lam, beta) => {
+    const ra = Math.atan2(Math.sin(lam) * Math.cos(e) - Math.tan(beta) * Math.sin(e), Math.cos(lam));
+    const dec = Math.asin(Math.sin(beta) * Math.cos(e) + Math.cos(beta) * Math.sin(e) * Math.sin(lam));
+    const ha = rad(gmst * 15 + lon) - ra;
+    return deg(Math.asin(Math.sin(rad(lat)) * Math.sin(dec) + Math.cos(rad(lat)) * Math.cos(dec) * Math.cos(ha)));
+  };
+  const g = rad(357.529 + 0.98560028 * d);
+  const sunLam = rad(280.459 + 0.98564736 * d + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g));
+  const moonLam = rad(218.316 + 13.176396 * d) + rad(6.289) * Math.sin(rad(134.963 + 13.064993 * d));
+  const moonBeta = rad(5.128) * Math.sin(rad(93.272 + 13.229350 * d));
+  const apart = Math.acos(Math.cos(moonBeta) * Math.cos(moonLam - sunLam));
+  return {sun: alt(sunLam, 0), moon: alt(moonLam, moonBeta), lit: (1 - Math.cos(apart)) / 2};
 }
-const isDark = (ms, p) => sunElevation(ms, p.lat, p.lon) < DARK_BELOW;
+const isDark = (ms, p) => sky(ms, p.lat, p.lon).sun < DARK_BELOW;
+function nextDark(from, p) {
+  for (let t = from; t < from + 30 * HOUR; t += 10 * MIN) if (isDark(t, p)) return t;
+  return null;
+}
 
 // Eighths of sky covered (0 to 8, 9 when the sky is hidden) to the five sky words.
 const codeFromOkta = (o) => (o <= 0 ? 0 : o <= 2 ? 1 : o <= 4 ? 2 : o <= 7 ? 3 : 4);
+const skyWord = (s) => (s.hidden ? 'Hidden' : SKY[s.code]);
+const skyPhrase = (s) => (s.hidden ? 'sky hidden by fog or snow' : SKY[s.code].toLowerCase());
 
 // ---- Fetching ----
 async function get(url, options) {
@@ -234,11 +277,12 @@ async function get(url, options) {
     throw new Error(e.name === 'AbortError' ? 'timed out' : e.message || String(e));
   } finally { clearTimeout(timer); }
 }
+const getJson = (url, options) => get(url, options).then((r) => r.json());
 
 // SMHI: every Swedish station's latest hourly total cloud (parameter 16, percent) and lowest cloud base (28, metres).
-async function loadSmhi(centre) {
+async function loadSmhi() {
   const url = (p) => 'https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/' + p + '/station-set/all/period/latest-hour/data.json';
-  const [cover, bases] = await Promise.allSettled([16, 28].map((p) => get(url(p), {cache: 'no-store'}).then((r) => r.json())));
+  const [cover, bases] = await Promise.allSettled([16, 28].map((p) => getJson(url(p), {cache: 'no-store'})));
   if (cover.status !== 'fulfilled') throw cover.reason;
   const baseOf = new Map();
   if (bases.status === 'fulfilled') (bases.value.station || []).forEach((s) => {
@@ -247,72 +291,271 @@ async function loadSmhi(centre) {
   });
   const out = [];
   (cover.value.station || []).forEach((s) => {
-    const v = last(s.value), p = {lat: Number(s.latitude), lon: Number(s.longitude)};
-    if (!v || v.value === '' || !Number.isFinite(Number(v.value)) || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return;
-    const dist = distKm(centre, p);
-    if (dist > RADIUS_KM) return;
-    const okta = Math.round(Number(v.value) / 12.5);       // SMHI gives eighths as percent, and 113 for a hidden sky
-    out.push({id: 'smhi-' + s.key, source: 'SMHI', name: String(s.name).replace(/\s+(A|Aut|Flygplats)$/i, ''), lat: p.lat, lon: p.lon, dist,
-      code: codeFromOkta(Math.min(okta, 8)), hidden: okta >= 9, base: baseOf.has(String(s.key)) ? baseOf.get(String(s.key)) : null,
-      at: Number(v.date), trend: []});
+    const v = last(s.value), lat = Number(s.latitude), lon = Number(s.longitude);
+    if (!v || v.value === '' || !Number.isFinite(Number(v.value)) || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    out.push({id: 'smhi-' + s.key, source: 'SMHI', name: String(s.name).replace(/\s+(A|Aut|Flygplats)$/i, ''), lat, lon,
+      okta: Math.round(Number(v.value) / 12.5),            // SMHI gives eighths as percent, and 113 for a hidden sky
+      at: Number(v.date), base: baseOf.has(String(s.key)) ? baseOf.get(String(s.key)) : null, series: []});
   });
   return out;
 }
 
-// FMI: total cloud in eighths (n_man) every 10 minutes for the last 3 hours, for the Finnish stations in a box round the centre.
+// FMI: cloud in eighths, visibility, temperature, dew point and wind every 10 minutes for the last 3 hours,
+// for the Finnish stations in a box round the centre.
 async function loadFmi(centre) {
   const dLat = RADIUS_KM / 111, dLon = dLat / Math.cos(rad(centre.lat));
   const box = [centre.lon - dLon, centre.lat - dLat, centre.lon + dLon, centre.lat + dLat];
   if (box[2] < 19 || box[0] > 32 || box[3] < 59.5 || box[1] > 70.5) return [];   // nowhere near Finland
   const start = new Date(Math.floor((Date.now() - 3 * HOUR) / (10 * MIN)) * 10 * MIN).toISOString().slice(0, 19) + 'Z';
   const url = 'https://opendata.fmi.fi/wfs?service=WFS&version=2.0.0&request=getFeature&storedquery_id=fmi::observations::weather::simple'
-    + '&bbox=' + box.map((n) => n.toFixed(3)).join(',') + '&parameters=n_man&timestep=10&starttime=' + start;
+    + '&bbox=' + box.map((n) => n.toFixed(3)).join(',') + '&parameters=n_man,vis,t2m,td,ws_10min,wd_10min&timestep=10&starttime=' + start;
   const xml = new DOMParser().parseFromString(await (await get(url, {cache: 'no-store'})).text(), 'text/xml');
   if (xml.getElementsByTagName('parsererror').length) throw new Error('unreadable answer');
   const text = (node, name) => { const n = node.getElementsByTagNameNS('*', name)[0]; return n ? n.textContent.trim() : ''; };
   const byPos = new Map();
   Array.from(xml.getElementsByTagNameNS('*', 'BsWfsElement')).forEach((m) => {
-    if (text(m, 'ParameterName') !== 'n_man') return;
     const pos = text(m, 'pos').split(/\s+/).map(Number), t = Date.parse(text(m, 'Time')), v = Number(text(m, 'ParameterValue'));
-    if (pos.length < 2 || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(t)) return;
-    const key = pos[0].toFixed(4) + ',' + pos[1].toFixed(4);
-    if (!byPos.has(key)) byPos.set(key, {lat: pos[0], lon: pos[1], series: []});
-    if (Number.isFinite(v)) byPos.get(key).series.push({t, okta: Math.round(v)});
+    if (pos.length < 2 || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(t) || !Number.isFinite(v)) return;
+    const key = pos[0].toFixed(4) + ',' + pos[1].toFixed(4), name = text(m, 'ParameterName');
+    if (!byPos.has(key)) byPos.set(key, {lat: pos[0], lon: pos[1], values: {}});
+    const values = byPos.get(key).values;
+    (values[name] = values[name] || []).push([t, v]);
   });
-  const byName = new Map();
+  const out = [];
   byPos.forEach((s, key) => {
-    if (!s.series.length) return;
-    s.series.sort((a, b) => a.t - b.t);
-    const dist = distKm(centre, s);
-    if (dist > RADIUS_KM) return;
-    let town = null, townDist = 30;
-    TOWNS.forEach(([name, lat, lon]) => { const d = distKm(s, {lat, lon}); if (d < townDist) { town = name; townDist = d; } });
-    const name = town || s.lat.toFixed(2) + '°N ' + s.lon.toFixed(2) + '°E';
-    const latest = last(s.series);
-    const sensor = {id: 'fmi-' + key, source: 'FMI', name, lat: s.lat, lon: s.lon, dist, code: codeFromOkta(Math.min(latest.okta, 8)),
-      hidden: latest.okta >= 9, base: null, at: latest.t,
-      trend: s.series.filter((r) => r.t % (30 * MIN) === 0 || r === latest).slice(-7).map((r) => codeFromOkta(Math.min(r.okta, 8)))};
-    const other = byName.get(name);                        // several stations by one town: keep the nearest
-    if (!other || dist < other.dist) byName.set(name, sensor);
+    const cloud = (s.values.n_man || []).sort((a, b) => a[0] - b[0]);
+    if (!cloud.length) return;
+    const latest = (name) => { const v = last((s.values[name] || []).sort((a, b) => a[0] - b[0])); return v ? v[1] : null; };
+    out.push({id: 'fmi-' + key, source: 'FMI', name: null, lat: s.lat, lon: s.lon, okta: Math.round(last(cloud)[1]), at: last(cloud)[0],
+      base: null, vis: latest('vis'), t: latest('t2m'), td: latest('td'), ws: latest('ws_10min'), wd: latest('wd_10min'),
+      series: cloud.map((r) => [r[0], Math.round(r[1])])});
   });
-  return Array.from(byName.values());
+  return out;
 }
 
 // MET Norway: the hourly forecast for each place, from this hour to 30 hours ahead.
 async function loadMet(points) {
   const start = Math.floor(Date.now() / HOUR) * HOUR, end = start + 30 * HOUR;
   const results = await Promise.allSettled(points.map(async (p) => {
-    const j = await (await get('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=' + p.lat.toFixed(4) + '&lon=' + p.lon.toFixed(4))).json();
+    const j = await getJson('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=' + p.lat.toFixed(4) + '&lon=' + p.lon.toFixed(4));
     const rows = (j.properties.timeseries || []).map((s) => {
       const d = (s.data && s.data.instant && s.data.instant.details) || {};
       return {t: Date.parse(s.time), total: Number(d.cloud_area_fraction), low: Number(d.cloud_area_fraction_low),
-        mid: Number(d.cloud_area_fraction_medium), high: Number(d.cloud_area_fraction_high), fog: Number(d.fog_area_fraction)};
+        mid: Number(d.cloud_area_fraction_medium), high: Number(d.cloud_area_fraction_high), fog: Number(d.fog_area_fraction),
+        wd: fin(d.wind_from_direction), ws: fin(d.wind_speed)};
     }).filter((r) => r.t >= start && r.t <= end && Number.isFinite(r.total));
-    return {name: p.name, lat: p.lat, lon: p.lon, run: Date.parse(j.properties.meta && j.properties.meta.updated_at), rows};
+    if (!rows.length) throw new Error('no forecast rows');
+    return {run: Date.parse(j.properties.meta && j.properties.meta.updated_at), rows};
   }));
-  const places = results.filter((r) => r.status === 'fulfilled' && r.value.rows.length).map((r) => r.value);
-  if (!places.length) throw (results.find((r) => r.status === 'rejected') || {reason: new Error('no forecast rows')}).reason;
-  return {places, failed: results.length - places.length};
+  if (!results.some((r) => r.status === 'fulfilled')) throw results[0].reason;
+  return results.map((r) => (r.status === 'fulfilled' ? r.value : null));
+}
+
+// Open-Meteo: every ensemble run's total cloud, turned into the share of runs with clear sky for each hour.
+async function loadEnsemble(points) {
+  const base = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + points.map((p) => p.lat.toFixed(4)).join(',')
+    + '&longitude=' + points.map((p) => p.lon.toFixed(4)).join(',') + '&hourly=cloud_cover&forecast_hours=32&timeformat=unixtime';
+  let j;
+  try { j = await getJson(base + '&models=icon_seamless,ecmwf_ifs025'); }
+  catch (e) { j = await getJson(base); }                    // fall back on the service's default model
+  const places = (Array.isArray(j) ? j : [j]).map((loc) => {
+    const h = (loc && loc.hourly) || {};
+    const runs = Object.keys(h).filter((k) => /^cloud_cover(?!_(low|mid|high))/.test(k) && Array.isArray(h[k]));
+    const out = {t: [], p: [], n: []};
+    (h.time || []).forEach((stamp, i) => {
+      const values = runs.map((k) => h[k][i]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+      const t = typeof stamp === 'number' ? stamp * 1000 : Date.parse(stamp + 'Z');
+      if (!values.length || !Number.isFinite(t)) return;
+      out.t.push(t); out.n.push(values.length);
+      out.p.push(Math.round(100 * values.filter((v) => v <= CLEAR_MAX).length / values.length));
+    });
+    return out.t.length ? out : null;
+  });
+  if (!places.some(Boolean)) throw new Error('no runs in the answer');
+  return places;
+}
+
+// NOAA: Kp, solar wind and the OVATION aurora model. OVATION is a large file, so it is kept for 15 minutes.
+let ovationKept = {at: 0, data: null};
+async function loadSpace() {
+  const base = 'https://services.swpc.noaa.gov/';
+  const fresh = Date.now() - ovationKept.at < 15 * MIN && ovationKept.data;
+  const [kp, speed, mag, ov] = await Promise.allSettled([
+    getJson(base + 'json/planetary_k_index_1m.json', {cache: 'no-store'}),
+    getJson(base + 'products/summary/solar-wind-speed.json', {cache: 'no-store'}),
+    getJson(base + 'products/summary/solar-wind-mag-field.json', {cache: 'no-store'}),
+    fresh ? Promise.resolve(ovationKept.data) : getJson(base + 'json/ovation_aurora_latest.json', {cache: 'no-store'}),
+  ]);
+  if ([kp, speed, mag, ov].every((r) => r.status === 'rejected')) throw kp.reason;
+  const out = {kp: null, kpAt: null, speed: null, bz: null, bt: null, ovation: null};
+  if (kp.status === 'fulfilled') { const k = last(kp.value); if (k) { out.kp = fin(Number(k.estimated_kp)); out.kpAt = Date.parse(k.time_tag + 'Z'); } }
+  if (speed.status === 'fulfilled') { const s = last([].concat(speed.value)); if (s) out.speed = fin(Number(s.proton_speed)); }
+  if (mag.status === 'fulfilled') { const m = last([].concat(mag.value)); if (m) { out.bz = fin(Number(m.bz_gsm)); out.bt = fin(Number(m.bt)); } }
+  if (ov.status === 'fulfilled' && ov.value && Array.isArray(ov.value.coordinates)) {
+    if (!fresh) ovationKept = {at: Date.now(), data: ov.value};
+    const cells = ov.value.coordinates;
+    out.ovation = {forecast: Date.parse(ov.value['Forecast Time']), at: (lat, lon) => {
+      const x = ((Math.round(lon) % 360) + 360) % 360, y = Math.round(lat), c = cells[x * 181 + y + 90];
+      if (c && c[0] === x && c[1] === y) return fin(Number(c[2]));
+      const hit = cells.find((q) => q[0] === x && q[1] === y);       // the file changed its order: search instead
+      return hit ? fin(Number(hit[2])) : null;
+    }};
+  }
+  return out;
+}
+
+// ---- Working things out ----
+// What a sensor's last hours say: compare its last half hour with the half hour that ended 50 minutes ago.
+function changeOf(series) {
+  if (series.length < 4) return null;
+  const end = last(series)[0];
+  const mean = (from, to) => {
+    const xs = series.filter((r) => r[0] > end - from && r[0] <= end - to).map((r) => Math.min(r[1], 8));
+    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  };
+  const recent = mean(30 * MIN, 0), before = mean(100 * MIN, 50 * MIN);
+  if (recent === null || before === null) return null;
+  const d = recent - before;
+  return {kind: d <= -2 ? 'breaking' : d >= 2 ? 'closing' : 'holding', from: Math.round(before), to: Math.round(recent)};
+}
+function finishSensors(raw, centre) {
+  const byName = new Map(), out = [];
+  raw.forEach((s) => {
+    const dist = distKm(centre, s);
+    if (!(dist <= RADIUS_KM) || !Number.isFinite(s.okta) || !Number.isFinite(s.at)) return;
+    const series = (s.series || []).slice().sort((a, b) => a[0] - b[0]);
+    const done = Object.assign({}, s, {dist, hidden: s.okta >= 9, code: codeFromOkta(Math.min(s.okta, 8)), series, change: changeOf(series),
+      trend: series.filter((r, i) => r[0] % (30 * MIN) === 0 || i === series.length - 1).slice(-7).map((r) => codeFromOkta(Math.min(r[1], 8)))});
+    if (done.source !== 'FMI') { out.push(done); return; }
+    let town = null, townDist = 30;
+    TOWNS.forEach(([name, lat, lon]) => { const d = distKm(done, {lat, lon}); if (d < townDist) { town = name; townDist = d; } });
+    done.name = town || done.lat.toFixed(2) + '°N ' + done.lon.toFixed(2) + '°E';
+    const other = byName.get(done.name);                    // several stations by one town: keep the nearest
+    if (!other || dist < other.dist) byName.set(done.name, done);
+  });
+  return out.concat(Array.from(byName.values())).sort((a, b) => a.dist - b.dist);
+}
+// The sensor to go by: the nearest with a fresh reading, or a fresher one within 10 km more.
+function pickNear(state) {
+  const now = Date.now(), fresh = state.sensors.filter((s) => now - s.at <= FRESH_MS);
+  return fresh.filter((s) => s.dist <= fresh[0].dist + 10).sort((a, b) => b.at - a.at)[0] || null;
+}
+function rowNow(place) {
+  const now = Date.now();
+  let cur = null;
+  if (place) place.rows.forEach((r) => { if (r.t <= now && now - r.t < 2 * HOUR && (!cur || r.t > cur.t)) cur = r; });
+  return cur;
+}
+function skyKind(near, cur) {
+  if (!near && !cur) return 'unknown';
+  if (!near) return cur.total >= 80 ? 'closed' : cur.total <= 40 ? 'open' : 'mixed';
+  if (!cur) return near.code >= 3 ? 'closed' : near.code <= 1 ? 'open' : 'mixed';
+  return near.code >= 3 && cur.total >= 80 ? 'closed' : near.code <= 1 && cur.total <= 40 ? 'open' : 'mixed';
+}
+function skyText(state, near, cur, kind) {
+  if (!near && !cur) return state.loading ? 'Reading the sensors.' : 'Nothing loaded, so there is no reading to go on.';
+  const sensor = near ? near.name + ' (' + whereText(state.centre, near) + ') read ' + skyPhrase(near)
+    + (Number.isFinite(near.base) ? ', base ' + Math.round(near.base).toLocaleString('en-GB') + ' m,' : '') + ' at ' + clock(near.at) : null;
+  const word = {closed: 'Closed. ', open: 'Open. ', mixed: 'Mixed. ', unknown: ''}[kind];
+  if (!near) return word + 'No fresh sensor nearby. The forecast has ' + pct(cur.total) + ' cloud this hour.';
+  if (!cur) return word + sensor + '. The forecast did not load.';
+  return word + sensor + (kind === 'mixed' ? ', while' : ', and') + ' the forecast has ' + pct(cur.total) + ' cloud this hour.';
+}
+// The page's own short-range estimate: sensor trend, fog, what lies upwind, and whether the models agree.
+function nextText(state, near, cur) {
+  const now = Date.now(), out = [];
+  const live = (s) => s && now - s.at <= FRESH_MS;
+  const moving = [near].concat(state.sensors).find((s) => live(s) && s.change);
+  if (moving) {
+    const c = moving.change;
+    out.push(c.kind === 'holding' ? 'No change at ' + moving.name + ' over the last hour and a half.'
+      : c.kind === 'breaking' ? moving.name + ' is breaking up: ' + c.from + ' eighths of cloud down to ' + c.to + '.'
+      : moving.name + ' is closing in: ' + c.from + ' eighths of cloud up to ' + c.to + '.');
+  }
+  const air = [near].concat(state.sensors).find((s) => live(s) && Number.isFinite(s.t) && Number.isFinite(s.td));
+  if (air) {
+    const spread = air.t - air.td, calm = !(air.ws > 3), fog = Number.isFinite(air.vis) && air.vis < 1000;
+    if (fog) out.push('Fog at ' + air.name + ', visibility ' + Math.round(air.vis / 10) * 10 + ' m' + (spread <= 1 && calm ? ', in saturated, calm air, so it is unlikely to lift soon.' : '.'));
+    else if (spread <= 1 && calm) out.push('The air at ' + air.name + ' is saturated and nearly calm, so low cloud is likely to hold.');
+    else if (spread >= 2) out.push('The air at ' + air.name + ' is ' + spread.toFixed(1) + '° above its dew point, which helps low cloud break.');
+  }
+  if (cur && Number.isFinite(cur.wd) && Number.isFinite(cur.ws)) {
+    const from = WINDS[Math.round(cur.wd / 45) % 8], speed = Math.round(cur.ws) + ' m/s';
+    if (cur.ws < 1.5) out.push('There is almost no wind, so the cloud is not going anywhere fast.');
+    else {
+      const drift = cur.ws * 1.8 * 3.6;                     // km/h: low cloud moves faster than the surface wind
+      const up = state.sensors.filter((s) => live(s) && s.dist >= 8 && s.dist <= 160 && turn(bearing(state.centre, s), cur.wd + 20) <= 40)[0];
+      if (!up) out.push('Wind is from the ' + from + ' at ' + speed + ', with no sensor upwind to show what is coming.');
+      else {
+        const hours = up.dist / drift, when = hours < 1.25 ? 'about an hour' : 'about ' + Math.round(hours) + ' hours';
+        out.push('Wind is from the ' + from + ' at ' + speed + '. Upwind, ' + up.name + ' (' + whereText(state.centre, up) + ') reads ' + skyPhrase(up)
+          + (up.code <= 1 && !up.hidden ? ', and that sky could reach you in ' + when + '.' : up.code >= 3 ? ', so no clearing is on its way from there.' : ', so expect breaks at best, in ' + when + '.'));
+      }
+    }
+  }
+  const home = state.met.places[0], odds = state.ens.places[0];
+  if (home && odds) {
+    const soon = (t) => t > now - HOUR && t <= now + 6 * HOUR;
+    const least = Math.min(...home.rows.filter((r) => soon(r.t)).map((r) => r.total));
+    let best = -1, bestAt = null;
+    odds.t.forEach((t, i) => { if (soon(t) && odds.p[i] > best) { best = odds.p[i]; bestAt = t; } });
+    if (Number.isFinite(least) && best >= 0) {
+      out.push(least >= 80 && best < 15 ? 'The other models agree it stays closed for the next 6 hours.'
+        : least <= 40 && best >= 60 ? 'The other models agree on open sky within 6 hours.'
+        : least >= 80 ? 'MET Norway keeps it closed for 6 hours, but ' + best + '% of the other models\u2019 runs have clear sky around ' + clock(bestAt) + '.'
+        : best < 15 ? 'MET Norway shows breaks, down to ' + pct(least) + ' cloud, but the other models keep it closed.'
+        : 'The models are split over the next 6 hours: MET Norway gets down to ' + pct(least) + ' cloud, and ' + best + '% of the other runs are clear at best.');
+    }
+  }
+  return out.length ? out : ['—'];
+}
+// How active the aurora is here: from OVATION where it loaded, else from Kp and the latitude.
+function auroraLevel(state) {
+  const s = state.space.data;
+  if (!s) return null;
+  const c = state.centre, lat = Math.min(Math.round(c.lat), 88);
+  const overhead = s.ovation ? s.ovation.at(lat, c.lon) : null;
+  const north = s.ovation ? [1, 2].map((n) => s.ovation.at(lat + n, c.lon)).filter((v) => v !== null) : [];
+  if (overhead !== null) {
+    const near = Math.max(overhead, ...north);
+    return {level: near >= 50 ? 'strong' : near >= 20 ? 'active' : near >= 5 ? 'weak' : 'quiet', overhead, north: north.length ? Math.max(...north) : null};
+  }
+  if (s.kp === null) return null;
+  const need = c.lat >= 67.5 ? 1.5 : c.lat >= 65.5 ? 2.5 : 3.5;     // rough Kp at which aurora reaches this latitude
+  return {level: s.kp >= need + 1.5 ? 'strong' : s.kp >= need ? 'active' : s.kp >= need - 1 ? 'weak' : 'quiet', overhead: null, north: null};
+}
+function auroraText(state, a) {
+  const s = state.space.data;
+  if (!s || !a) return state.space.error ? 'The aurora data did not load (' + state.space.error + ').' : state.loading ? 'Loading.' : '—';
+  const parts = [{strong: 'Strong.', active: 'Active.', weak: 'Weak.', quiet: 'Quiet.'}[a.level]];
+  if (a.overhead !== null) parts.push('NOAA\u2019s model gives ' + a.overhead + '% overhead' + (a.north !== null && a.north > a.overhead ? ' and up to ' + a.north + '% just to the north' : '')
+    + (Number.isFinite(s.ovation.forecast) ? ', for ' + clock(s.ovation.forecast) + '.' : '.'));
+  const facts = [];
+  if (s.kp !== null) facts.push('Kp ' + s.kp.toFixed(1));
+  if (s.speed !== null) facts.push('solar wind ' + Math.round(s.speed) + ' km/s');
+  if (s.bz !== null) facts.push('Bz ' + (s.bz > 0 ? '+' : '') + Math.round(s.bz) + ' nT' + (s.bz <= -5 ? ', well south, which feeds the aurora' : ''));
+  if (facts.length) parts.push(facts.join(', ') + '.');
+  return parts.join(' ');
+}
+function lightText(state) {
+  const now = Date.now(), c = state.centre, up = sky(now, c.lat, c.lon);
+  const dark = up.sun < DARK_BELOW, from = dark ? null : nextDark(now, c);
+  const moon = up.moon > 0 ? 'The moon is ' + Math.round(up.lit * 100) + '% lit and ' + Math.round(up.moon) + '° up' + (up.lit >= 0.6 && up.moon > 5 ? ', bright enough to wash out faint aurora.' : '.') : 'The moon is down.';
+  return (dark ? 'Dark enough now. ' : 'Too light now' + (from ? ', dark enough from ' + clock(from) + '. ' : '. ')) + moon;
+}
+function goText(state, kind, a) {
+  const now = Date.now(), c = state.centre;
+  if (kind === 'unknown' && state.loading) return ['wait', 'Reading the sensors.'];
+  if (!isDark(now, c)) { const from = nextDark(now, c); return ['wait', 'Not yet. It is too light for aurora' + (from ? ' until ' + clock(from) + '.' : '.')]; }
+  const lively = a && (a.level === 'strong' || a.level === 'active');
+  if (kind === 'unknown') return ['maybe', 'No sky reading to go on. Check your connection and refresh.'];
+  if (kind === 'closed') return ['no', lively ? 'No go for now. Cloud overhead, but the aurora is active, so watch for breaks.' : 'No go. Cloud overhead.'];
+  if (kind === 'open') {
+    if (!a) return ['maybe', 'The sky is open. The aurora data did not load, so look north.'];
+    return lively ? ['go', 'Go. Open sky and ' + a.level + ' aurora.'] : a.level === 'weak' ? ['maybe', 'Worth a look. Open sky, but only weak aurora.'] : ['maybe', 'The sky is open, but the aurora is quiet. Check back.'];
+  }
+  if (!a) return ['maybe', 'Patchy sky. Look up before you drive.'];
+  return lively ? ['maybe', 'Maybe. The aurora is ' + a.level + ' but the sky is patchy, so look up before you drive.'] : ['no', 'Unlikely right now. Patchy sky and little aurora.'];
 }
 
 // ---- Drawing ----
@@ -323,7 +566,7 @@ function okta(code, px, tone) {
   s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'okta' + (tone ? ' ' + tone : ''));
   const c = document.createElementNS(NS, 'circle');
   c.setAttribute('cx', 8); c.setAttribute('cy', 8); c.setAttribute('r', 6.5);
-  c.setAttribute('class', code === null ? 'okta-none' : code === 4 ? 'okta-full' : 'okta-ring');
+  c.setAttribute('class', code === 4 ? 'okta-full' : 'okta-ring');
   s.appendChild(c);
   const ends = {1: '14.5,8', 2: '8,14.5', 3: '1.5,8'};
   if (ends[code]) {
@@ -334,7 +577,17 @@ function okta(code, px, tone) {
   }
   return s;
 }
-const skyWord = (s) => (s.hidden ? 'Hidden' : SKY[s.code]);
+
+function drawGo(state) {
+  const near = pickNear(state), cur = rowNow(state.met.places[0]), kind = skyKind(near, cur), a = auroraLevel(state);
+  const [tone, text] = goText(state, kind, a);
+  $('go').className = 'card go is-' + tone;
+  $('go-text').textContent = text;
+  $('sky-value').textContent = skyText(state, near, cur, kind);
+  $('next-value').replaceChildren(...(state.loading && !near && !cur ? ['Loading.'] : nextText(state, near, cur)).map((line) => el('span', 'line', line)));
+  $('aurora-value').textContent = auroraText(state, a);
+  $('light-value').textContent = lightText(state);
+}
 
 function drawSensors(state) {
   const box = $('sensors');
@@ -346,12 +599,16 @@ function drawSensors(state) {
     pill.append(okta(s.code, 14), el('span', '', skyWord(s)));
     const strip = el('span', 'strip');
     if (s.trend.length > 1) {
-      strip.setAttribute('role', 'img');
-      strip.setAttribute('aria-label', s.name + ', last ' + s.trend.length + ' readings, oldest first: ' + s.trend.map((c) => SKY[c]).join(', '));
-      s.trend.forEach((c) => strip.append(okta(c, 12, TONE[c])));
+      const circles = el('span', 'strip');
+      circles.setAttribute('role', 'img');
+      circles.setAttribute('aria-label', s.name + ', last ' + s.trend.length + ' readings, oldest first: ' + s.trend.map((c) => SKY[c]).join(', '));
+      s.trend.forEach((c) => circles.append(okta(c, 12, TONE[c])));
+      strip.append(circles);
+      if (s.change) strip.append(el('span', 'trend', {holding: 'holding', breaking: 'breaking up', closing: 'closing in'}[s.change.kind]));
     }
     const det = el('span', 'detail');
     if (Number.isFinite(s.base)) det.append('base ' + Math.round(s.base).toLocaleString('en-GB') + ' m · ');
+    if (Number.isFinite(s.vis) && s.vis < 1000) det.append('fog, ' + Math.round(s.vis / 10) * 10 + ' m · ');
     det.append(clock(s.at));
     if (Date.now() - s.at > FRESH_MS) det.append(el('span', 'old', ' · old'));
     row.append(main, pill, strip, det);
@@ -363,27 +620,37 @@ function drawSensors(state) {
 }
 
 function drawHeat(state) {
-  const box = $('heat'), met = state.met;
-  if (met.error || !met.places.length) {
-    box.replaceChildren(el('p', met.error ? 'err' : 'empty', met.error ? 'The forecast did not load (' + met.error + ').' : state.loading ? 'Loading.' : 'No forecast.'));
+  const box = $('heat'), met = state.met, odds = state.view === 'odds';
+  $('view-cloud').setAttribute('aria-pressed', String(!odds)); $('view-odds').setAttribute('aria-pressed', String(odds));
+  $('legend-low').textContent = odds ? 'No runs clear' : 'Overcast'; $('legend-high').textContent = odds ? 'All runs clear' : 'Clear';
+  const places = state.points.map((p, i) => ({p, met: met.places[i] || null, ens: state.ens.places[i] || null})).filter((x) => (odds ? x.ens : x.met));
+  if (!places.length) {
+    const why = odds ? state.ens.error : met.error;
+    box.replaceChildren(el('p', why ? 'err' : 'empty', why ? (odds ? 'The other models' : 'The forecast') + ' did not load (' + why + ').' : state.loading ? 'Loading.' : 'Nothing to show.'));
     return;
   }
-  const start = Math.floor(Date.now() / HOUR) * HOUR;
-  const times = Array.from(new Set(met.places.flatMap((p) => p.rows.map((r) => r.t)))).filter((t) => t >= start).sort((a, b) => a - b);
+  const start = Math.floor(Date.now() / HOUR) * HOUR, end = start + 30 * HOUR;
+  const series = places.map((x) => {
+    const at = new Map();
+    if (x.met) x.met.rows.forEach((r) => at.set(r.t, {r}));
+    if (x.ens) x.ens.t.forEach((t, i) => at.set(t, Object.assign(at.get(t) || {}, {odds: x.ens.p[i], runs: x.ens.n[i]})));
+    return at;
+  });
+  const times = Array.from(new Set(series.flatMap((at) => Array.from(at.keys())))).filter((t) => t >= start && t <= end).sort((a, b) => a - b);
   const grid = el('div', 'grid');
   grid.style.gridTemplateColumns = 'max-content repeat(' + times.length + ', minmax(0, 1fr))';
   grid.setAttribute('role', 'img');
-  grid.setAttribute('aria-label', 'Hourly total cloud at ' + met.places.map((p) => p.name).join(', ') + ', from ' + clock(times[0]) + ' to ' + clock(last(times)) + '.');
+  grid.setAttribute('aria-label', (odds ? 'Hourly chance of clear sky at ' : 'Hourly total cloud at ') + places.map((x) => x.p.name).join(', ') + ', from ' + clock(times[0]) + ' to ' + clock(last(times)) + '.');
   const cells = new Map();
-  met.places.forEach((p, i) => {
-    grid.append(el('span', 'grid-label', p.name));
-    const at = new Map(p.rows.map((r) => [r.t, r]));
+  places.forEach((x, i) => {
+    grid.append(el('span', 'grid-label', x.p.name));
     times.forEach((t) => {
-      const r = at.get(t), cell = el('div', 'cell' + (isDark(t, p) ? '' : ' cell-day'));
-      if (r) {
+      const hit = series[i].get(t), cell = el('div', 'cell' + (isDark(t, x.p) ? '' : ' cell-day'));
+      const share = !hit ? null : odds ? (Number.isFinite(hit.odds) ? hit.odds / 100 : null) : hit.r ? 1 - hit.r.total / 100 : null;
+      if (share !== null) {
         const fill = el('div', 'cell-fill');
-        fill.style.opacity = Math.max(0, Math.min(1, 1 - r.total / 100)).toFixed(2);
-        cell.append(fill); cell.dataset.k = i + '|' + t; cells.set(i + '|' + t, {p, r});
+        fill.style.opacity = Math.max(0, Math.min(1, share)).toFixed(2);
+        cell.append(fill); cell.dataset.k = i + '|' + t; cells.set(i + '|' + t, {name: x.p.name, t, hit});
       }
       grid.append(cell);
     });
@@ -398,10 +665,12 @@ function drawHeat(state) {
   box.replaceChildren(grid, tip);
   let on = null;
   const show = (cell) => {
-    const hit = cells.get(cell.dataset.k);
-    if (!hit) return;
-    tip.replaceChildren(el('div', 'tip-h', hit.p.name + ' · ' + clock(hit.r.t)),
-      el('div', 'tip-b', 'Total ' + pct(hit.r.total) + ' · low ' + pct(hit.r.low) + ' · mid ' + pct(hit.r.mid) + ' · high ' + pct(hit.r.high) + ' · fog ' + pct(hit.r.fog)));
+    const c = cells.get(cell.dataset.k);
+    if (!c) return;
+    const lines = [el('div', 'tip-h', c.name + ' · ' + clock(c.t))];
+    if (c.hit.r) lines.push(el('div', 'tip-b', 'MET Norway: total ' + pct(c.hit.r.total) + ' · low ' + pct(c.hit.r.low) + ' · mid ' + pct(c.hit.r.mid) + ' · high ' + pct(c.hit.r.high) + ' · fog ' + pct(c.hit.r.fog)));
+    if (Number.isFinite(c.hit.odds)) lines.push(el('div', 'tip-b', 'Other models: clear in ' + c.hit.odds + '% of ' + c.hit.runs + ' runs'));
+    tip.replaceChildren(...lines);
     tip.hidden = false;
     tip.style.left = Math.max(0, Math.min(cell.offsetLeft + cell.offsetWidth / 2 - tip.offsetWidth / 2, box.clientWidth - tip.offsetWidth)) + 'px';
     tip.style.top = (cell.offsetTop - tip.offsetHeight - 6) + 'px';
@@ -420,47 +689,44 @@ function drawHeat(state) {
 }
 
 function drawClearest(state) {
-  const box = $('clearest'), met = state.met;
-  if (met.error || !met.places.length) { box.replaceChildren(el('p', 'empty', met.error ? '—' : state.loading ? 'Loading.' : '—')); return; }
-  const now = Date.now();
-  const rows = met.places.map((p) => {
-    let best = null;
-    p.rows.forEach((r) => { if (r.t > now - HOUR && isDark(r.t, p) && (!best || r.total < best.total)) best = r; });
+  const box = $('clearest'), now = Date.now();
+  const rows = state.points.map((p, i) => {
+    const met = state.met.places[i], ens = state.ens.places[i];
+    if (!met && !ens) return null;
+    let best = null, odds = -1, oddsAt = null;
+    if (met) met.rows.forEach((r) => { if (r.t > now - HOUR && isDark(r.t, p) && (!best || r.total < best.total)) best = r; });
+    if (ens) ens.t.forEach((t, k) => { if (t > now - HOUR && t <= now + 30 * HOUR && isDark(t, p) && ens.p[k] > odds) { odds = ens.p[k]; oddsAt = t; } });
     const row = el('div', 'row'), main = el('div', 'row-main');
     main.append(el('span', 'name', p.name), el('span', 'where', whereText(state.centre, p)));
     const det = el('span', 'detail');
     if (best) det.append(el('span', 'tone ' + (best.total <= 30 ? 'good' : best.total <= 70 ? 'mid' : 'bad'), String(Math.round(best.total))), '% cloud at ' + clock(best.t));
-    else det.append('no dark hour in the forecast');
+    if (odds >= 0) { if (best) det.append(el('br')); det.append('best odds ', el('span', 'tone ' + (odds >= 60 ? 'good' : odds >= 25 ? 'mid' : 'bad'), odds + '%'), ' at ' + clock(oddsAt)); }
+    if (!best && odds < 0) det.append('no dark hour in the forecast');
     row.append(main, det);
     return row;
-  });
-  if (met.failed) rows.push(el('p', 'err', met.failed + ' of the places did not load.'));
+  }).filter(Boolean);
+  if (!rows.length) rows.push(el('p', 'empty', state.met.error ? '—' : state.loading ? 'Loading.' : '—'));
   box.replaceChildren(...rows);
 }
 
-function drawVerdict(state) {
-  const now = Date.now();
-  // The sensor to go by: the nearest one with a fresh reading, or a fresher one within 10 km more
-  // (a Finnish station reporting every 10 minutes beats a Swedish one reporting hourly next door).
-  const fresh = state.sensors.filter((s) => now - s.at <= FRESH_MS);
-  const near = fresh.filter((s) => s.dist <= fresh[0].dist + 10).sort((a, b) => b.at - a.at)[0] || null;
-  const home = state.met.places[0] || null;
-  let cur = null;
-  if (home) home.rows.forEach((r) => { if (r.t <= now && now - r.t < 2 * HOUR && (!cur || r.t > cur.t)) cur = r; });
-  let kind, text;
-  if (state.loading && !near && !cur) { kind = 'wait'; text = 'Reading the sensors.'; }
-  else if (!near && !cur) { kind = 'unknown'; text = 'Nothing loaded, so there is no reading to go on. Check your connection and refresh.'; }
-  else if (!near) { kind = 'unknown'; text = 'No fresh sensor reading nearby. The forecast alone has ' + pct(cur.total) + ' cloud this hour.'; }
-  else if (!cur) { kind = near.code >= 3 ? 'closed' : near.code <= 1 ? 'open' : 'mixed'; text = 'The nearest sensor reads ' + skyWord(near).toLowerCase() + '. The forecast did not load.'; }
-  else if (near.code >= 3 && cur.total >= 80) { kind = 'closed'; text = 'Closed right now. The nearest sensor and the forecast both show cloud overhead.'; }
-  else if (near.code <= 1 && cur.total <= 40) { kind = 'open'; text = 'Open right now. The nearest sensor reads clear and the forecast has little cloud.'; }
-  else { kind = 'mixed'; text = 'Mixed right now. The sensor and the forecast show breaks or disagree, so look up before you drive.'; }
-  $('verdict').className = 'card verdict is-' + kind;
-  $('verdict-text').textContent = text;
-  $('near-label').textContent = near ? 'Sensor: ' + near.name + ', ' + whereText(state.centre, near) : 'Nearest sensor';
-  $('near-value').textContent = near ? skyWord(near) + (Number.isFinite(near.base) ? ', base ' + Math.round(near.base).toLocaleString('en-GB') + ' m' : '') + ', read at ' + clock(near.at) : '—';
-  $('fc-label').textContent = home ? 'Forecast for ' + home.name + ', this hour' : 'Forecast, this hour';
-  $('fc-value').textContent = cur ? pct(cur.total) + ' cloud in all, ' + pct(cur.low) + ' low cloud' : '—';
+function drawRecord(state) {
+  const box = $('record'), area = state.skill && state.skill.areas && state.skill.areas[state.areaId];
+  if (!area || !area.buckets) {
+    box.replaceChildren(el('p', 'empty', state.areaId === 'me' ? 'The track record is kept for the listed areas only.' : 'No track record yet. It builds up once the background job has run for a few days.'));
+    return;
+  }
+  const rows = [['1-3', '1 to 3 hours ahead'], ['4-6', '4 to 6 hours ahead'], ['7-12', '7 to 12 hours ahead']].map(([key, label]) => {
+    const b = area.buckets[key];
+    if (!b) return null;
+    const row = el('div', 'row'), main = el('div', 'row-main'), det = el('span', 'detail');
+    main.append(el('span', 'name', label));
+    const part = (word, x) => (x && x.n ? word + ' right ' + x.hit + ' of ' + x.n : word + ' not yet called');
+    det.append(part('open', b.open), el('br'), part('closed', b.closed));
+    row.append(main, det);
+    return row;
+  }).filter(Boolean);
+  rows.push(el('p', 'empty', (area.checks || 0) + ' checks so far' + (area.checks < 30 ? ', too few to lean on yet.' : '.')));
+  box.replaceChildren(...rows);
 }
 
 function drawStatus(state) {
@@ -468,45 +734,88 @@ function drawStatus(state) {
   if (state.loading) parts.push('Loading the readings.');
   else {
     parts.push('Checked at ' + fmtHMS.format(new Date(state.checked)) + '.');
-    ['smhi', 'fmi'].forEach((k) => { const s = state[k]; if (!s.skipped) parts.push(s.label + ': ' + (s.error ? 'failed' : s.count + ' stations') + '.'); });
-    const m = state.met;
-    parts.push('MET Norway: ' + (m.error ? 'failed' : 'run of ' + clock(Math.max(...m.places.map((p) => p.run).filter(Number.isFinite)))) + '.');
+    const via = (s) => (s.snapshot ? ' (snapshot from ' + clock(s.snapshot) + ')' : '');
+    ['smhi', 'fmi'].forEach((k) => { const s = state[k]; if (!s.skipped) parts.push(s.label + ': ' + (s.error ? 'failed' : s.count + ' stations' + via(s)) + '.'); });
+    const runs = state.met.places.filter(Boolean).map((p) => p.run).filter(Number.isFinite);
+    parts.push('MET Norway: ' + (state.met.error ? 'failed' : 'run of ' + clock(Math.max(...runs)) + via(state.met)) + '.');
+    const n = state.ens.places.filter(Boolean).map((p) => Math.max(...p.n));
+    parts.push('Other models: ' + (state.ens.error || !n.length ? 'failed' : Math.max(...n) + ' runs' + via(state.ens)) + '.');
+    parts.push('NOAA: ' + (state.space.error ? 'failed' : 'ok' + via(state.space)) + '.');
   }
   $('status').textContent = parts.join(' ');
 }
 
 // ---- State and refresh ----
 const state = {
-  centre: null, points: [], loading: true, checked: 0, sensors: [],
+  areaId: null, centre: null, points: [], loading: true, checked: 0, sensors: [], view: 'cloud', skill: null,
   smhi: {label: 'SMHI', error: null, count: 0}, fmi: {label: 'FMI', error: null, count: 0, skipped: false},
-  met: {places: [], failed: 0, error: null},
+  met: {places: [], error: null}, ens: {places: [], error: null}, space: {data: null, error: null},
 };
 let running = 0;
 
-function draw() { drawStatus(state); drawVerdict(state); drawSensors(state); drawHeat(state); drawClearest(state); }
+function draw() { drawStatus(state); drawGo(state); drawSensors(state); drawHeat(state); drawClearest(state); drawRecord(state); }
+
+// The collector's snapshot, shaped like the live answers, for whatever the browser could not fetch itself.
+function fromSnapshot(snap, centre, points) {
+  const ok = snap && Number.isFinite(snap.generated) && Date.now() - snap.generated < 3 * HOUR;
+  const key = (p) => keyOf(p);
+  return {
+    at: ok ? snap.generated : null,
+    sensors: (source) => (ok ? (snap.sensors || []).filter((s) => s.source === source) : null),
+    met: () => (ok && snap.forecast ? points.map((p) => snap.forecast[key(p)] || null) : null),
+    ens: () => (ok && snap.ensemble ? points.map((p) => snap.ensemble[key(p)] || null) : null),
+    space: () => {
+      const s = ok && snap.space;
+      if (!s) return null;
+      const g = s.ovation;
+      return {kp: fin(s.kp), kpAt: fin(s.kp_at), speed: fin(s.speed), bz: fin(s.bz), bt: fin(s.bt), ovation: g && Array.isArray(g.grid) ? {forecast: fin(g.forecast), at: (lat, lon) => {
+        const row = g.grid[Math.round(lat) - g.lat0];
+        return row ? fin(row[Math.round(lon) - g.lon0]) : null;
+      }} : null};
+    },
+  };
+}
 
 async function refresh() {
   const run = ++running, centre = state.centre, points = state.points;
   state.loading = true;
   $('refresh').disabled = true;
   drawStatus(state);
-  const [smhi, fmi, met] = await Promise.allSettled([loadSmhi(centre), loadFmi(centre), loadMet(points)]);
+  const [smhi, fmi, met, ens, space, skill] = await Promise.allSettled([loadSmhi(), loadFmi(centre), loadMet(points), loadEnsemble(points), loadSpace(),
+    getJson(SNAPSHOT + 'skill.json')]);
+  let snap = null;
+  if ([smhi, fmi, met, ens, space].some((r) => r.status === 'rejected')) {
+    try { snap = fromSnapshot(await getJson(SNAPSHOT + 'latest.json', {cache: 'no-store'}), centre, points); } catch (e) { snap = null; }
+  }
   if (run !== running) return;                              // the area changed while this was loading
-  state.smhi.error = smhi.status === 'fulfilled' ? null : smhi.reason.message;
-  state.fmi.error = fmi.status === 'fulfilled' ? null : fmi.reason.message;
-  const a = smhi.status === 'fulfilled' ? smhi.value : [], b = fmi.status === 'fulfilled' ? fmi.value : [];
-  state.smhi.count = a.length; state.fmi.count = b.length; state.fmi.skipped = !state.fmi.error && !b.length;
-  state.sensors = a.concat(b).sort((x, y) => x.dist - y.dist);
-  state.met = met.status === 'fulfilled' ? {places: met.value.places, failed: met.value.failed, error: null} : {places: [], failed: 0, error: met.reason.message};
+  const settle = (result, slot, backup) => {                // the live answer, else the snapshot's, else the error
+    slot.snapshot = null; slot.error = null;
+    if (result.status === 'fulfilled') return result.value;
+    const kept = backup && backup();
+    if (kept && (!Array.isArray(kept) || kept.some(Boolean))) { slot.snapshot = snap.at; return kept; }
+    slot.error = result.reason && result.reason.message || 'failed';
+    return null;
+  };
+  const a = settle(smhi, state.smhi, snap && (() => snap.sensors('SMHI'))) || [];
+  const b = settle(fmi, state.fmi, snap && (() => snap.sensors('FMI'))) || [];
+  state.sensors = finishSensors(a.concat(b), centre);
+  state.smhi.count = state.sensors.filter((s) => s.source === 'SMHI').length;
+  state.fmi.count = state.sensors.filter((s) => s.source === 'FMI').length;
+  state.fmi.skipped = !state.fmi.error && !state.fmi.count;
+  state.met.places = settle(met, state.met, snap && snap.met) || [];
+  state.ens.places = settle(ens, state.ens, snap && snap.ens) || [];
+  state.space.data = settle(space, state.space, snap && snap.space);
+  if (skill.status === 'fulfilled') state.skill = skill.value;
   state.loading = false; state.checked = Date.now();
   $('refresh').disabled = false;
   draw();
 }
 
 function useArea(area) {
+  state.areaId = area.id;
   state.centre = {lat: area.lat, lon: area.lon};
   state.points = area.points.map(([name, lat, lon]) => ({name, lat, lon}));
-  state.sensors = []; state.met = {places: [], failed: 0, error: null}; state.loading = true;
+  state.sensors = []; state.met = {places: [], error: null}; state.ens = {places: [], error: null}; state.loading = true;
   $('center-name').textContent = area.name;
   draw();
   refresh();
@@ -517,7 +826,7 @@ function useMyLocation() {
   $('status').textContent = 'Asking for your location.';
   navigator.geolocation.getCurrentPosition((pos) => {
     const lat = pos.coords.latitude, lon = pos.coords.longitude, dLat = 40 / 111, dLon = dLat / Math.cos(rad(lat));
-    useArea({name: 'your location', lat, lon, points: [['Here', lat, lon], ['40 km north', lat + dLat, lon], ['40 km east', lat, lon + dLon],
+    useArea({id: 'me', name: 'your location', lat, lon, points: [['Here', lat, lon], ['40 km north', lat + dLat, lon], ['40 km east', lat, lon + dLon],
       ['40 km south', lat - dLat, lon], ['40 km west', lat, lon - dLon]]});
   }, (err) => { $('status').textContent = 'Could not get your location (' + err.message + '). Pick an area instead.'; }, {maximumAge: 10 * MIN, timeout: 20000});
 }
@@ -535,6 +844,8 @@ function start() {
   };
   select.addEventListener('change', apply);
   $('refresh').addEventListener('click', () => { if (state.centre) refresh(); });
+  $('view-cloud').addEventListener('click', () => { state.view = 'cloud'; drawHeat(state); });
+  $('view-odds').addEventListener('click', () => { state.view = 'odds'; drawHeat(state); });
   // Fresh readings every 5 minutes while the page is in view, and on coming back to it.
   setInterval(() => { if (document.visibilityState === 'visible' && state.centre && !state.loading) refresh(); }, 5 * MIN);
   document.addEventListener('visibilitychange', () => {
