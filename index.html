@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Aurora cloud check</title>
+<!--
+  Aurora cloud check, live version.
+  One self-contained file. Host it on any static web host (GitHub Pages, Netlify, your own server) and open it
+  in a browser. It calls three open weather services straight from the browser each time it loads:
+    - SMHI open data (Sweden): hourly cloud cover and cloud base from automatic stations
+    - Finnish Meteorological Institute open data: cloud cover every 10 minutes from automatic stations
+    - MET Norway Locationforecast: hourly cloud forecast (the data behind yr.no)
+  It must be served over http(s): MET Norway identifies browser apps by the Origin header, which a page opened
+  straight from a file does not send. To change the areas, edit PRESETS below.
+-->
+<style>
+/* Plan: a night tool, so one dark theme that is easy on dark-adapted eyes. Teal marks open sky.
+   One column that reads on a phone: verdict, sensors, forecast grid. */
+:root{
+  --bg:#0c111b; --panel:#141b29; --line:#26304a; --track:#212a3f; --fg:#d6dce8; --muted:#8d98ad;
+  --open:#7fe0b5; --good:#7fe0b5; --mid:#e2b25a; --bad:#e58270;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 var(--sans);-webkit-text-size-adjust:100%}
+.wrap{display:flex;flex-direction:column;gap:26px;max-width:820px;margin:0 auto;padding:20px 16px 40px}
+h1{margin:0;font-size:26px;font-weight:600;line-height:1.15;letter-spacing:-.01em;text-wrap:balance}
+h2{margin:0;font-size:19px;font-weight:600;line-height:1.25;text-wrap:balance}
+h3{margin:12px 0 0;font-size:15px;font-weight:600}
+p{margin:0}
+a{color:var(--open)}
+.head{display:flex;flex-direction:column;gap:4px}
+.sub,.note,.status{max-width:65ch;color:var(--muted);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.field{display:flex;flex-direction:column;gap:3px;flex:1 1 180px;min-width:0}
+.field-label{color:var(--muted);font-size:12px;letter-spacing:.05em;text-transform:uppercase}
+select,button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:42px}
+select{width:100%}
+button{cursor:pointer;font-weight:600}
+button:disabled{opacity:.6;cursor:default}
+select:focus-visible,button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--open);outline-offset:2px}
+.status{font-variant-numeric:tabular-nums}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+.verdict{display:flex;flex-direction:column;gap:12px;border-left:4px solid var(--line)}
+.is-closed{border-left-color:var(--bad)}
+.is-mixed,.is-unknown{border-left-color:var(--mid)}
+.is-open{border-left-color:var(--good)}
+.kicker{color:var(--muted);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+.v{max-width:38ch;font-size:20px;font-weight:500;line-height:1.3;text-wrap:balance}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:0}
+.facts div{display:flex;flex-direction:column;gap:2px}
+dt{color:var(--muted);font-size:13px}
+dd{margin:0;font-variant-numeric:tabular-nums}
+section{display:flex;flex-direction:column;gap:8px}
+.list{display:flex;flex-direction:column}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.row:last-child{border-bottom:1px solid var(--line)}
+.row-main{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
+.name{font-weight:600}
+.where,.detail{color:var(--muted);font-size:13px}
+.detail{text-align:right;font-variant-numeric:tabular-nums}
+.good{--sem:var(--good)} .mid{--sem:var(--mid)} .bad{--sem:var(--bad)}
+.pill{display:inline-flex;align-items:center;gap:6px;justify-self:end;padding:2px 10px 2px 6px;border:1px solid var(--sem,var(--line));border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap}
+.okta{flex:none;color:var(--sem,var(--muted))}
+.okta-ring{fill:none;stroke:currentColor;stroke-width:1.5}
+.okta-full{fill:currentColor;stroke:currentColor;stroke-width:1.5}
+.okta-fill{fill:currentColor}
+.okta-none{fill:none;stroke:currentColor;stroke-width:1.5;stroke-dasharray:2 2;opacity:.6}
+.strip{display:inline-flex;align-items:center;gap:3px;min-height:12px}
+.tone{color:var(--sem,inherit);font-weight:600}
+.old{color:var(--mid)}
+.empty,.err{color:var(--muted);font-size:13px;padding:10px 0}
+.err{color:var(--mid)}
+.heat{position:relative;min-height:60px}
+.grid{display:grid;gap:2px 1px;align-items:center}
+.grid-label{padding-right:8px;font-size:13px;white-space:nowrap}
+.cell{position:relative;height:22px;border-radius:2px;background:var(--track);overflow:hidden;touch-action:manipulation}
+.cell-fill{position:absolute;inset:0;background:var(--open)}
+.cell-day{opacity:.45}
+.cell-on{outline:2px solid var(--fg);outline-offset:-2px}
+.tick{display:flex;justify-content:center;height:16px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tip{position:absolute;z-index:2;max-width:min(270px,100%);padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#1b2436;box-shadow:0 6px 20px rgba(0,0,0,.45);font-size:13px;pointer-events:none}
+.tip-h{font-weight:600}
+.tip-b{color:var(--muted);font-variant-numeric:tabular-nums}
+.legend{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.legend-bar{width:96px;height:10px;border-radius:2px;background:linear-gradient(90deg,var(--track),var(--open))}
+details{border-top:1px solid var(--line);padding-top:12px}
+summary{cursor:pointer;font-weight:600}
+.details-body{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="head">
+    <h1>Aurora cloud check</h1>
+    <p class="sub">Live cloud readings around <span id="center-name">Haparanda</span>. Times are this device's local time.</p>
+  </header>
+
+  <div class="bar">
+    <label class="field" for="preset"><span class="field-label">Area</span>
+      <select id="preset"></select>
+    </label>
+    <button id="refresh" type="button">Refresh</button>
+  </div>
+  <p class="status" id="status" aria-live="polite">Loading the readings.</p>
+
+  <section class="card verdict" id="verdict">
+    <p class="kicker">Sky right now</p>
+    <p class="v" id="verdict-text">Reading the sensors.</p>
+    <dl class="facts">
+      <div><dt id="near-label">Nearest sensor</dt><dd id="near-value">—</dd></div>
+      <div><dt id="fc-label">Forecast, this hour</dt><dd id="fc-value">—</dd></div>
+    </dl>
+  </section>
+
+  <section id="sensors-section">
+    <h2>Cloud sensors nearby</h2>
+    <p class="note">Each sensor looks straight up from where it stands. Swedish stations report once an hour, Finnish ones every 10 minutes. Where a station gives them, circles show its last 3 hours, oldest first: an empty circle is clear sky, a full one is overcast.</p>
+    <div class="list" id="sensors"><p class="empty">Loading.</p></div>
+  </section>
+
+  <section id="forecast-section">
+    <h2>Forecast, hour by hour</h2>
+    <p class="note">Total cloud in MET Norway's forecast, starting at the current hour. Brighter squares mean more open sky, and faded columns are too light for aurora. Touch a square for its numbers.</p>
+    <div class="heat" id="heat"><p class="empty">Loading.</p></div>
+    <div class="legend" aria-hidden="true"><span>Overcast</span><span class="legend-bar"></span><span>Clear</span></div>
+    <h3>Clearest dark hour at each place</h3>
+    <p class="note">The lowest cloud the forecast has while the sky is dark, and when it comes.</p>
+    <div class="list" id="clearest"><p class="empty">Loading.</p></div>
+  </section>
+
+  <details>
+    <summary>How to read this</summary>
+    <div class="details-body">
+      <p class="note">The sky words follow aviation use. Few clouds cover 1 to 2 eighths of the sky, scattered 3 to 4, broken 5 to 7, and overcast all 8. Hidden means fog or snow blocks the sensor's view of the sky.</p>
+      <p class="note">A sensor speaks only for the sky above itself, and it can miss thin high cloud. The forecast fills the gaps, but it can miss holes in low cloud. When they disagree, trust the nearest sensor and your own eyes: a sharp moon means open sky.</p>
+      <p class="note">The page reloads its readings every 5 minutes while it is open. Data: <a href="https://www.smhi.se/data">SMHI</a>, <a href="https://en.ilmatieteenlaitos.fi/open-data">Finnish Meteorological Institute</a> and <a href="https://api.met.no/">MET Norway</a>, all under CC BY 4.0.</p>
+    </div>
+  </details>
+</main>
+
+<script>
+'use strict';
+
+// ---- Areas. Each has a centre and the places the forecast grid shows, as [name, latitude, longitude]. ----
+const PRESETS = [
+  {id: 'haparanda', name: 'Haparanda', lat: 65.835, lon: 24.137, points: [
+    ['Haparanda', 65.84, 24.14], ['Kukkolaforsen', 65.96, 24.04], ['Övertorneå', 66.38, 23.66], ['Kalix', 65.85, 23.14], ['Töre', 65.91, 22.65]]},
+  {id: 'kiruna', name: 'Kiruna and Abisko', lat: 67.86, lon: 20.23, points: [
+    ['Kiruna', 67.86, 20.23], ['Jukkasjärvi', 67.85, 20.60], ['Abisko', 68.35, 18.83], ['Svappavaara', 67.65, 21.05], ['Gällivare', 67.13, 20.66]]},
+  {id: 'narvik', name: 'Narvik', lat: 68.44, lon: 17.43, points: [
+    ['Narvik', 68.44, 17.43], ['Bjerkvik', 68.55, 17.56], ['Riksgränsen', 68.43, 18.13], ['Abisko', 68.35, 18.83], ['Ballangen', 68.34, 16.83]]},
+  {id: 'lulea', name: 'Luleå', lat: 65.58, lon: 22.15, points: [
+    ['Luleå', 65.58, 22.15], ['Boden', 65.83, 21.69], ['Råneå', 65.86, 22.30], ['Piteå', 65.32, 21.48], ['Kalix', 65.85, 23.14]]},
+];
+// Finnish stations come without names, so each is named after the nearest of these places.
+const TOWNS = [
+  ['Tornio', 65.85, 24.15], ['Kemi-Tornio airport', 65.78, 24.58], ['Kemi', 65.70, 24.53], ['Rovaniemi', 66.50, 25.73],
+  ['Pello', 66.77, 23.97], ['Ylitornio', 66.32, 23.67], ['Meltosjärvi', 66.53, 24.65], ['Tervola', 66.08, 24.80],
+  ['Ranua', 65.93, 26.52], ['Oulu', 65.01, 25.47], ['Simo', 65.66, 25.06], ['Ii', 65.32, 25.37], ['Hailuoto', 65.02, 24.73],
+  ['Pudasjärvi', 65.36, 27.00], ['Kolari', 67.33, 23.78], ['Muonio', 67.96, 23.68], ['Kittilä', 67.65, 24.91],
+  ['Enontekiö', 68.38, 23.63], ['Kilpisjärvi', 69.05, 20.79], ['Sodankylä', 67.42, 26.59], ['Kemijärvi', 66.71, 27.43],
+  ['Inari', 68.91, 27.03], ['Ivalo', 68.66, 27.55],
+];
+
+const RADIUS_KM = 200;            // how far out to look for sensors
+const MAX_SENSORS = 8;
+const HOUR = 3600e3, MIN = 60e3;
+const FRESH_MS = 100 * MIN;       // a reading older than this is marked old and not used for the verdict
+const DARK_BELOW = -8;            // sun elevation in degrees under which the sky is dark enough for aurora
+const SKY = ['Clear', 'Few clouds', 'Scattered', 'Broken', 'Overcast'];
+const TONE = ['good', 'good', 'mid', 'bad', 'bad'];
+const NS = 'http://www.w3.org/2000/svg';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const rad = (d) => d * Math.PI / 180, deg = (r) => r * 180 / Math.PI;
+const last = (a) => (Array.isArray(a) && a.length ? a[a.length - 1] : null);
+const pct = (v) => (Number.isFinite(v) ? Math.round(v) + '%' : '–');
+const fmtHM = new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+const fmtHMS = new Intl.DateTimeFormat(undefined, {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
+const fmtDay = new Intl.DateTimeFormat(undefined, {weekday: 'short'});
+// "20:20" today, "Sat 03:00" on any other day.
+const clock = (ms) => {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms), t = fmtHM.format(d);
+  return d.toDateString() === new Date().toDateString() ? t : fmtDay.format(d) + ' ' + t;
+};
+
+// ---- Geometry ----
+function distKm(a, b) {
+  const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lon - a.lon);
+  const x = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(x));
+}
+function compass(a, b) {
+  const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lon - a.lon);
+  const brg = (deg(Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl))) + 360) % 360;
+  return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(brg / 45) % 8];
+}
+function whereText(centre, p) {
+  const d = distKm(centre, p);
+  if (d < 1.5) return 'here';
+  return (d < 20 ? Math.round(d) : Math.round(d / 5) * 5) + ' km ' + compass(centre, p);
+}
+// Sun elevation in degrees, good to a fraction of a degree: enough to tell dark hours from light ones.
+function sunElevation(ms, lat, lon) {
+  const d = ms / 86400e3 - 10957.5;                        // days since 2000-01-01 12:00 UTC
+  const g = rad(357.529 + 0.98560028 * d), q = 280.459 + 0.98564736 * d;
+  const L = rad(q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g));
+  const e = rad(23.439 - 0.00000036 * d);
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = 18.697374558 + 24.06570982441908 * d;       // hours
+  const ha = rad(gmst * 15 + lon) - ra;
+  return deg(Math.asin(Math.sin(rad(lat)) * Math.sin(dec) + Math.cos(rad(lat)) * Math.cos(dec) * Math.cos(ha)));
+}
+const isDark = (ms, p) => sunElevation(ms, p.lat, p.lon) < DARK_BELOW;
+
+// Eighths of sky covered (0 to 8, 9 when the sky is hidden) to the five sky words.
+const codeFromOkta = (o) => (o <= 0 ? 0 : o <= 2 ? 1 : o <= 4 ? 2 : o <= 7 ? 3 : 4);
+
+// ---- Fetching ----
+async function get(url, options) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const r = await fetch(url, Object.assign({signal: ctl.signal}, options));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r;
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'timed out' : e.message || String(e));
+  } finally { clearTimeout(timer); }
+}
+
+// SMHI: every Swedish station's latest hourly total cloud (parameter 16, percent) and lowest cloud base (28, metres).
+async function loadSmhi(centre) {
+  const url = (p) => 'https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/' + p + '/station-set/all/period/latest-hour/data.json';
+  const [cover, bases] = await Promise.allSettled([16, 28].map((p) => get(url(p), {cache: 'no-store'}).then((r) => r.json())));
+  if (cover.status !== 'fulfilled') throw cover.reason;
+  const baseOf = new Map();
+  if (bases.status === 'fulfilled') (bases.value.station || []).forEach((s) => {
+    const v = last(s.value);
+    if (v && Number.isFinite(Number(v.value))) baseOf.set(String(s.key), Number(v.value));
+  });
+  const out = [];
+  (cover.value.station || []).forEach((s) => {
+    const v = last(s.value), p = {lat: Number(s.latitude), lon: Number(s.longitude)};
+    if (!v || v.value === '' || !Number.isFinite(Number(v.value)) || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return;
+    const dist = distKm(centre, p);
+    if (dist > RADIUS_KM) return;
+    const okta = Math.round(Number(v.value) / 12.5);       // SMHI gives eighths as percent, and 113 for a hidden sky
+    out.push({id: 'smhi-' + s.key, source: 'SMHI', name: String(s.name).replace(/\s+(A|Aut|Flygplats)$/i, ''), lat: p.lat, lon: p.lon, dist,
+      code: codeFromOkta(Math.min(okta, 8)), hidden: okta >= 9, base: baseOf.has(String(s.key)) ? baseOf.get(String(s.key)) : null,
+      at: Number(v.date), trend: []});
+  });
+  return out;
+}
+
+// FMI: total cloud in eighths (n_man) every 10 minutes for the last 3 hours, for the Finnish stations in a box round the centre.
+async function loadFmi(centre) {
+  const dLat = RADIUS_KM / 111, dLon = dLat / Math.cos(rad(centre.lat));
+  const box = [centre.lon - dLon, centre.lat - dLat, centre.lon + dLon, centre.lat + dLat];
+  if (box[2] < 19 || box[0] > 32 || box[3] < 59.5 || box[1] > 70.5) return [];   // nowhere near Finland
+  const start = new Date(Math.floor((Date.now() - 3 * HOUR) / (10 * MIN)) * 10 * MIN).toISOString().slice(0, 19) + 'Z';
+  const url = 'https://opendata.fmi.fi/wfs?service=WFS&version=2.0.0&request=getFeature&storedquery_id=fmi::observations::weather::simple'
+    + '&bbox=' + box.map((n) => n.toFixed(3)).join(',') + '&parameters=n_man&timestep=10&starttime=' + start;
+  const xml = new DOMParser().parseFromString(await (await get(url, {cache: 'no-store'})).text(), 'text/xml');
+  if (xml.getElementsByTagName('parsererror').length) throw new Error('unreadable answer');
+  const text = (node, name) => { const n = node.getElementsByTagNameNS('*', name)[0]; return n ? n.textContent.trim() : ''; };
+  const byPos = new Map();
+  Array.from(xml.getElementsByTagNameNS('*', 'BsWfsElement')).forEach((m) => {
+    if (text(m, 'ParameterName') !== 'n_man') return;
+    const pos = text(m, 'pos').split(/\s+/).map(Number), t = Date.parse(text(m, 'Time')), v = Number(text(m, 'ParameterValue'));
+    if (pos.length < 2 || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(t)) return;
+    const key = pos[0].toFixed(4) + ',' + pos[1].toFixed(4);
+    if (!byPos.has(key)) byPos.set(key, {lat: pos[0], lon: pos[1], series: []});
+    if (Number.isFinite(v)) byPos.get(key).series.push({t, okta: Math.round(v)});
+  });
+  const byName = new Map();
+  byPos.forEach((s, key) => {
+    if (!s.series.length) return;
+    s.series.sort((a, b) => a.t - b.t);
+    const dist = distKm(centre, s);
+    if (dist > RADIUS_KM) return;
+    let town = null, townDist = 30;
+    TOWNS.forEach(([name, lat, lon]) => { const d = distKm(s, {lat, lon}); if (d < townDist) { town = name; townDist = d; } });
+    const name = town || s.lat.toFixed(2) + '°N ' + s.lon.toFixed(2) + '°E';
+    const latest = last(s.series);
+    const sensor = {id: 'fmi-' + key, source: 'FMI', name, lat: s.lat, lon: s.lon, dist, code: codeFromOkta(Math.min(latest.okta, 8)),
+      hidden: latest.okta >= 9, base: null, at: latest.t,
+      trend: s.series.filter((r) => r.t % (30 * MIN) === 0 || r === latest).slice(-7).map((r) => codeFromOkta(Math.min(r.okta, 8)))};
+    const other = byName.get(name);                        // several stations by one town: keep the nearest
+    if (!other || dist < other.dist) byName.set(name, sensor);
+  });
+  return Array.from(byName.values());
+}
+
+// MET Norway: the hourly forecast for each place, from this hour to 30 hours ahead.
+async function loadMet(points) {
+  const start = Math.floor(Date.now() / HOUR) * HOUR, end = start + 30 * HOUR;
+  const results = await Promise.allSettled(points.map(async (p) => {
+    const j = await (await get('https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=' + p.lat.toFixed(4) + '&lon=' + p.lon.toFixed(4))).json();
+    const rows = (j.properties.timeseries || []).map((s) => {
+      const d = (s.data && s.data.instant && s.data.instant.details) || {};
+      return {t: Date.parse(s.time), total: Number(d.cloud_area_fraction), low: Number(d.cloud_area_fraction_low),
+        mid: Number(d.cloud_area_fraction_medium), high: Number(d.cloud_area_fraction_high), fog: Number(d.fog_area_fraction)};
+    }).filter((r) => r.t >= start && r.t <= end && Number.isFinite(r.total));
+    return {name: p.name, lat: p.lat, lon: p.lon, run: Date.parse(j.properties.meta && j.properties.meta.updated_at), rows};
+  }));
+  const places = results.filter((r) => r.status === 'fulfilled' && r.value.rows.length).map((r) => r.value);
+  if (!places.length) throw (results.find((r) => r.status === 'rejected') || {reason: new Error('no forecast rows')}).reason;
+  return {places, failed: results.length - places.length};
+}
+
+// ---- Drawing ----
+// Cloud cover as the weather-map symbol: an empty ring is clear, a full disc is overcast.
+function okta(code, px, tone) {
+  const s = document.createElementNS(NS, 'svg');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('width', px); s.setAttribute('height', px);
+  s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'okta' + (tone ? ' ' + tone : ''));
+  const c = document.createElementNS(NS, 'circle');
+  c.setAttribute('cx', 8); c.setAttribute('cy', 8); c.setAttribute('r', 6.5);
+  c.setAttribute('class', code === null ? 'okta-none' : code === 4 ? 'okta-full' : 'okta-ring');
+  s.appendChild(c);
+  const ends = {1: '14.5,8', 2: '8,14.5', 3: '1.5,8'};
+  if (ends[code]) {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', 'M8,8 L8,1.5 A6.5,6.5 0 ' + (code === 3 ? 1 : 0) + ',1 ' + ends[code] + ' Z');
+    p.setAttribute('class', 'okta-fill');
+    s.appendChild(p);
+  }
+  return s;
+}
+const skyWord = (s) => (s.hidden ? 'Hidden' : SKY[s.code]);
+
+function drawSensors(state) {
+  const box = $('sensors');
+  const errors = ['smhi', 'fmi'].filter((k) => state[k].error).map((k) => state[k].label + ' did not load (' + state[k].error + ').');
+  const rows = state.sensors.slice(0, MAX_SENSORS).map((s) => {
+    const row = el('div', 'row'), main = el('div', 'row-main');
+    main.append(el('span', 'name', s.name), el('span', 'where', whereText(state.centre, s) + ' · ' + s.source));
+    const pill = el('span', 'pill ' + TONE[s.code]);
+    pill.append(okta(s.code, 14), el('span', '', skyWord(s)));
+    const strip = el('span', 'strip');
+    if (s.trend.length > 1) {
+      strip.setAttribute('role', 'img');
+      strip.setAttribute('aria-label', s.name + ', last ' + s.trend.length + ' readings, oldest first: ' + s.trend.map((c) => SKY[c]).join(', '));
+      s.trend.forEach((c) => strip.append(okta(c, 12, TONE[c])));
+    }
+    const det = el('span', 'detail');
+    if (Number.isFinite(s.base)) det.append('base ' + Math.round(s.base).toLocaleString('en-GB') + ' m · ');
+    det.append(clock(s.at));
+    if (Date.now() - s.at > FRESH_MS) det.append(el('span', 'old', ' · old'));
+    row.append(main, pill, strip, det);
+    return row;
+  });
+  if (!rows.length && !errors.length) rows.push(el('p', 'empty', state.loading ? 'Loading.' : 'No cloud sensor reports within ' + RADIUS_KM + ' km of here.'));
+  errors.forEach((e) => rows.push(el('p', 'err', e)));
+  box.replaceChildren(...rows);
+}
+
+function drawHeat(state) {
+  const box = $('heat'), met = state.met;
+  if (met.error || !met.places.length) {
+    box.replaceChildren(el('p', met.error ? 'err' : 'empty', met.error ? 'The forecast did not load (' + met.error + ').' : state.loading ? 'Loading.' : 'No forecast.'));
+    return;
+  }
+  const start = Math.floor(Date.now() / HOUR) * HOUR;
+  const times = Array.from(new Set(met.places.flatMap((p) => p.rows.map((r) => r.t)))).filter((t) => t >= start).sort((a, b) => a - b);
+  const grid = el('div', 'grid');
+  grid.style.gridTemplateColumns = 'max-content repeat(' + times.length + ', minmax(0, 1fr))';
+  grid.setAttribute('role', 'img');
+  grid.setAttribute('aria-label', 'Hourly total cloud at ' + met.places.map((p) => p.name).join(', ') + ', from ' + clock(times[0]) + ' to ' + clock(last(times)) + '.');
+  const cells = new Map();
+  met.places.forEach((p, i) => {
+    grid.append(el('span', 'grid-label', p.name));
+    const at = new Map(p.rows.map((r) => [r.t, r]));
+    times.forEach((t) => {
+      const r = at.get(t), cell = el('div', 'cell' + (isDark(t, p) ? '' : ' cell-day'));
+      if (r) {
+        const fill = el('div', 'cell-fill');
+        fill.style.opacity = Math.max(0, Math.min(1, 1 - r.total / 100)).toFixed(2);
+        cell.append(fill); cell.dataset.k = i + '|' + t; cells.set(i + '|' + t, {p, r});
+      }
+      grid.append(cell);
+    });
+  });
+  grid.append(el('span', 'grid-label', ''));
+  times.forEach((t) => {
+    const h = new Date(t).getHours();
+    grid.append(el('span', 'tick', h % 3 ? '' : h === 0 ? fmtDay.format(new Date(t)) : String(h).padStart(2, '0')));
+  });
+  const tip = el('div', 'tip');
+  tip.hidden = true;
+  box.replaceChildren(grid, tip);
+  let on = null;
+  const show = (cell) => {
+    const hit = cells.get(cell.dataset.k);
+    if (!hit) return;
+    tip.replaceChildren(el('div', 'tip-h', hit.p.name + ' · ' + clock(hit.r.t)),
+      el('div', 'tip-b', 'Total ' + pct(hit.r.total) + ' · low ' + pct(hit.r.low) + ' · mid ' + pct(hit.r.mid) + ' · high ' + pct(hit.r.high) + ' · fog ' + pct(hit.r.fog)));
+    tip.hidden = false;
+    tip.style.left = Math.max(0, Math.min(cell.offsetLeft + cell.offsetWidth / 2 - tip.offsetWidth / 2, box.clientWidth - tip.offsetWidth)) + 'px';
+    tip.style.top = (cell.offsetTop - tip.offsetHeight - 6) + 'px';
+    if (on) on.classList.remove('cell-on');
+    on = cell; cell.classList.add('cell-on');
+  };
+  const pick = (e) => { const c = e.target.closest('.cell[data-k]'); if (c) show(c); };
+  grid.addEventListener('pointerover', pick);
+  grid.addEventListener('pointerdown', pick);
+  grid.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    tip.hidden = true;
+    if (on) on.classList.remove('cell-on');
+    on = null;
+  });
+}
+
+function drawClearest(state) {
+  const box = $('clearest'), met = state.met;
+  if (met.error || !met.places.length) { box.replaceChildren(el('p', 'empty', met.error ? '—' : state.loading ? 'Loading.' : '—')); return; }
+  const now = Date.now();
+  const rows = met.places.map((p) => {
+    let best = null;
+    p.rows.forEach((r) => { if (r.t > now - HOUR && isDark(r.t, p) && (!best || r.total < best.total)) best = r; });
+    const row = el('div', 'row'), main = el('div', 'row-main');
+    main.append(el('span', 'name', p.name), el('span', 'where', whereText(state.centre, p)));
+    const det = el('span', 'detail');
+    if (best) det.append(el('span', 'tone ' + (best.total <= 30 ? 'good' : best.total <= 70 ? 'mid' : 'bad'), String(Math.round(best.total))), '% cloud at ' + clock(best.t));
+    else det.append('no dark hour in the forecast');
+    row.append(main, det);
+    return row;
+  });
+  if (met.failed) rows.push(el('p', 'err', met.failed + ' of the places did not load.'));
+  box.replaceChildren(...rows);
+}
+
+function drawVerdict(state) {
+  const now = Date.now();
+  // The sensor to go by: the nearest one with a fresh reading, or a fresher one within 10 km more
+  // (a Finnish station reporting every 10 minutes beats a Swedish one reporting hourly next door).
+  const fresh = state.sensors.filter((s) => now - s.at <= FRESH_MS);
+  const near = fresh.filter((s) => s.dist <= fresh[0].dist + 10).sort((a, b) => b.at - a.at)[0] || null;
+  const home = state.met.places[0] || null;
+  let cur = null;
+  if (home) home.rows.forEach((r) => { if (r.t <= now && now - r.t < 2 * HOUR && (!cur || r.t > cur.t)) cur = r; });
+  let kind, text;
+  if (state.loading && !near && !cur) { kind = 'wait'; text = 'Reading the sensors.'; }
+  else if (!near && !cur) { kind = 'unknown'; text = 'Nothing loaded, so there is no reading to go on. Check your connection and refresh.'; }
+  else if (!near) { kind = 'unknown'; text = 'No fresh sensor reading nearby. The forecast alone has ' + pct(cur.total) + ' cloud this hour.'; }
+  else if (!cur) { kind = near.code >= 3 ? 'closed' : near.code <= 1 ? 'open' : 'mixed'; text = 'The nearest sensor reads ' + skyWord(near).toLowerCase() + '. The forecast did not load.'; }
+  else if (near.code >= 3 && cur.total >= 80) { kind = 'closed'; text = 'Closed right now. The nearest sensor and the forecast both show cloud overhead.'; }
+  else if (near.code <= 1 && cur.total <= 40) { kind = 'open'; text = 'Open right now. The nearest sensor reads clear and the forecast has little cloud.'; }
+  else { kind = 'mixed'; text = 'Mixed right now. The sensor and the forecast show breaks or disagree, so look up before you drive.'; }
+  $('verdict').className = 'card verdict is-' + kind;
+  $('verdict-text').textContent = text;
+  $('near-label').textContent = near ? 'Sensor: ' + near.name + ', ' + whereText(state.centre, near) : 'Nearest sensor';
+  $('near-value').textContent = near ? skyWord(near) + (Number.isFinite(near.base) ? ', base ' + Math.round(near.base).toLocaleString('en-GB') + ' m' : '') + ', read at ' + clock(near.at) : '—';
+  $('fc-label').textContent = home ? 'Forecast for ' + home.name + ', this hour' : 'Forecast, this hour';
+  $('fc-value').textContent = cur ? pct(cur.total) + ' cloud in all, ' + pct(cur.low) + ' low cloud' : '—';
+}
+
+function drawStatus(state) {
+  const parts = [];
+  if (state.loading) parts.push('Loading the readings.');
+  else {
+    parts.push('Checked at ' + fmtHMS.format(new Date(state.checked)) + '.');
+    ['smhi', 'fmi'].forEach((k) => { const s = state[k]; if (!s.skipped) parts.push(s.label + ': ' + (s.error ? 'failed' : s.count + ' stations') + '.'); });
+    const m = state.met;
+    parts.push('MET Norway: ' + (m.error ? 'failed' : 'run of ' + clock(Math.max(...m.places.map((p) => p.run).filter(Number.isFinite)))) + '.');
+  }
+  $('status').textContent = parts.join(' ');
+}
+
+// ---- State and refresh ----
+const state = {
+  centre: null, points: [], loading: true, checked: 0, sensors: [],
+  smhi: {label: 'SMHI', error: null, count: 0}, fmi: {label: 'FMI', error: null, count: 0, skipped: false},
+  met: {places: [], failed: 0, error: null},
+};
+let running = 0;
+
+function draw() { drawStatus(state); drawVerdict(state); drawSensors(state); drawHeat(state); drawClearest(state); }
+
+async function refresh() {
+  const run = ++running, centre = state.centre, points = state.points;
+  state.loading = true;
+  $('refresh').disabled = true;
+  drawStatus(state);
+  const [smhi, fmi, met] = await Promise.allSettled([loadSmhi(centre), loadFmi(centre), loadMet(points)]);
+  if (run !== running) return;                              // the area changed while this was loading
+  state.smhi.error = smhi.status === 'fulfilled' ? null : smhi.reason.message;
+  state.fmi.error = fmi.status === 'fulfilled' ? null : fmi.reason.message;
+  const a = smhi.status === 'fulfilled' ? smhi.value : [], b = fmi.status === 'fulfilled' ? fmi.value : [];
+  state.smhi.count = a.length; state.fmi.count = b.length; state.fmi.skipped = !state.fmi.error && !b.length;
+  state.sensors = a.concat(b).sort((x, y) => x.dist - y.dist);
+  state.met = met.status === 'fulfilled' ? {places: met.value.places, failed: met.value.failed, error: null} : {places: [], failed: 0, error: met.reason.message};
+  state.loading = false; state.checked = Date.now();
+  $('refresh').disabled = false;
+  draw();
+}
+
+function useArea(area) {
+  state.centre = {lat: area.lat, lon: area.lon};
+  state.points = area.points.map(([name, lat, lon]) => ({name, lat, lon}));
+  state.sensors = []; state.met = {places: [], failed: 0, error: null}; state.loading = true;
+  $('center-name').textContent = area.name;
+  draw();
+  refresh();
+}
+
+function useMyLocation() {
+  if (!navigator.geolocation) { $('status').textContent = 'This browser cannot give a location. Pick an area instead.'; return; }
+  $('status').textContent = 'Asking for your location.';
+  navigator.geolocation.getCurrentPosition((pos) => {
+    const lat = pos.coords.latitude, lon = pos.coords.longitude, dLat = 40 / 111, dLon = dLat / Math.cos(rad(lat));
+    useArea({name: 'your location', lat, lon, points: [['Here', lat, lon], ['40 km north', lat + dLat, lon], ['40 km east', lat, lon + dLon],
+      ['40 km south', lat - dLat, lon], ['40 km west', lat, lon - dLon]]});
+  }, (err) => { $('status').textContent = 'Could not get your location (' + err.message + '). Pick an area instead.'; }, {maximumAge: 10 * MIN, timeout: 20000});
+}
+
+function start() {
+  const select = $('preset');
+  PRESETS.forEach((p) => select.append(new Option(p.name, p.id)));
+  select.append(new Option('My location', 'me'));
+  let saved = null;
+  try { saved = localStorage.getItem('aurora-area'); } catch (e) { /* storage is optional */ }
+  if (saved && Array.from(select.options).some((o) => o.value === saved)) select.value = saved;
+  const apply = () => {
+    try { localStorage.setItem('aurora-area', select.value); } catch (e) { /* storage is optional */ }
+    if (select.value === 'me') useMyLocation(); else useArea(PRESETS.find((p) => p.id === select.value) || PRESETS[0]);
+  };
+  select.addEventListener('change', apply);
+  $('refresh').addEventListener('click', () => { if (state.centre) refresh(); });
+  // Fresh readings every 5 minutes while the page is in view, and on coming back to it.
+  setInterval(() => { if (document.visibilityState === 'visible' && state.centre && !state.loading) refresh(); }, 5 * MIN);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.centre && !state.loading && Date.now() - state.checked > 5 * MIN) refresh();
+  });
+  apply();
+}
+start();
+</script>
+</body>
+</html>
