@@ -354,7 +354,7 @@ def alert(state, sensors, space, config):
     if sun_elevation(NOW, area["lat"], area["lon"]) >= DARK_BELOW:
         result["why"] = "too light"
         return result
-    fresh = [s for s in sensors if NOW * 1000 - s["at"] <= 70 * 60 * 1000 and dist_km(area["lat"], area["lon"], s["lat"], s["lon"]) <= 30]
+    fresh = [s for s in sensors if NOW * 1000 - s["at"] <= 80 * 60 * 1000 and dist_km(area["lat"], area["lon"], s["lat"], s["lon"]) <= 30]
     if not fresh:
         result["why"] = "no fresh sensor"
         return result
@@ -419,29 +419,40 @@ def main():
             if (lat, lon) not in points:
                 points.append((lat, lon))
 
-    errors, sensors = {}, []
-    forecast, ensemble, space = {}, {}, None
+    errors, sensors, space = {}, [], None
     for name, load in (("smhi", load_smhi), ("fmi", load_fmi)):
         try:
             sensors += load()
         except Exception as error:
             errors[name] = str(error)
-    for name, load in (("met", lambda: load_met(points)), ("ensemble", lambda: load_ensemble(points)), ("space", load_space)):
-        try:
-            value = load()
-            if name == "met":
-                forecast = value
-            elif name == "ensemble":
-                ensemble = value
-            else:
-                space = value
-        except Exception as error:
-            errors[name] = str(error)
+    try:
+        space = load_space()
+    except Exception as error:
+        errors["space"] = str(error)
+
+    # The forecasts change slowly, so ask for them sparingly: MET Norway about hourly, the ensembles every 3 hours.
+    # In between, and when a request fails, the last answer is carried over while it is under 6 hours old.
+    previous = read("latest.json", {})
+    fetched = dict(previous.get("fetched") or {})
+    now_ms = int(NOW * 1000)
+    kept = {}
+    for name, field, load, every in (("met", "forecast", lambda: load_met(points), 55), ("ensemble", "ensemble", lambda: load_ensemble(points), 175)):
+        age = (now_ms - fetched.get(name, 0)) / 60000
+        value = previous.get(field) if previous.get(field) and age < every else None
+        if value is None:
+            try:
+                value = load()
+                fetched[name] = now_ms
+            except Exception as error:
+                errors[name] = str(error)
+                value = previous.get(field) if previous.get(field) and age < 360 else {}
+        kept[field] = value
+    forecast, ensemble = kept["forecast"], kept["ensemble"]
 
     skill = keep_score(state, sensors, forecast)
     alerting = alert(state, sensors, space, config)
-    latest = {"generated": int(NOW * 1000), "sensors": sensors, "forecast": forecast, "ensemble": ensemble, "space": space,
-              "alert": alerting, "errors": errors}
+    latest = {"generated": now_ms, "fetched": fetched, "sensors": sensors, "forecast": forecast, "ensemble": ensemble,
+              "space": space, "alert": alerting, "errors": errors}
     for name, value in (("latest.json", latest), ("skill.json", skill), ("state.json", state)):
         with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
             json.dump(value, f, ensure_ascii=False, separators=(",", ":"))

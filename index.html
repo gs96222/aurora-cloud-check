@@ -352,8 +352,12 @@ async function loadMet(points) {
 }
 
 // Open-Meteo: every ensemble run's total cloud, turned into the share of runs with clear sky for each hour.
+// The ensembles only change every few hours, so one answer is kept for an hour.
+let ensKept = {key: '', at: 0, data: null};
 async function loadEnsemble(points) {
-  const base = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + points.map((p) => p.lat.toFixed(4)).join(',')
+  const kept = points.map(keyOf).join('|');
+  if (ensKept.key === kept && Date.now() - ensKept.at < 60 * MIN) return ensKept.data;
+  const base ='https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + points.map((p) => p.lat.toFixed(4)).join(',')
     + '&longitude=' + points.map((p) => p.lon.toFixed(4)).join(',') + '&hourly=cloud_cover&forecast_hours=32&timeformat=unixtime';
   let j;
   try { j = await getJson(base + '&models=icon_seamless,ecmwf_ifs025'); }
@@ -372,6 +376,7 @@ async function loadEnsemble(points) {
     return out.t.length ? out : null;
   });
   if (!places.some(Boolean)) throw new Error('no runs in the answer');
+  ensKept = {key: kept, at: Date.now(), data: places};
   return places;
 }
 
