@@ -9,9 +9,10 @@ The page is at https://gs96222.github.io/aurora-cloud-check/
 
 - `index.html` is the whole page. It calls the data services straight from the browser, every time it opens and
   every 5 minutes while it stays open.
-- `collector/collect.py` runs every 15 minutes in GitHub Actions (`.github/workflows/collect.yml`). It pulls the same
-  readings, keeps score of the forecast against the sensors, and publishes the result as one commit on the `data`
-  branch. The page reads `skill.json` from there, and falls back on `latest.json` when a service refuses the browser.
+- `collector/collect.py` runs about every 15 minutes in GitHub Actions (`.github/workflows/collect.yml`). It pulls
+  the same readings, keeps score of the forecast against the sensors, and publishes the result as one commit on the
+  `data` branch. The page reads `skill.json` from there, and falls back on `latest.json` when a service refuses the
+  browser.
 - `config.json` names the area the phone alert watches.
 
 ## What the page works out itself
@@ -22,6 +23,23 @@ The page is at https://gs96222.github.io/aurora-cloud-check/
 - **Chance of clear sky**: the share of ensemble runs with 25% cloud or less.
 - **Aurora**: NOAA's OVATION model, Kp and the solar wind. The moon and the dark hours are computed in the page.
 - **Track record**: how often the forecast's "open" and "closed" calls matched the sensors, by hours ahead.
+
+## How the collector keeps running
+
+GitHub starts scheduled jobs when it has room, and for a new repository that can mean hours apart: on this one's
+first day the 15-minute schedule produced one run in eleven hours. So each run starts the next one itself, about
+15 minutes later. The schedule in the workflow file is only a safety net that restarts the chain if it breaks.
+
+The pause between two runs can be spent in two ways:
+
+- **With a wait timer (set this once).** In Settings, Environments, open `pace`, tick "Wait timer", enter 14 and
+  save the protection rules. GitHub then holds each next run for 14 minutes without using a machine, and the chain
+  carries on indefinitely.
+- **Without it.** The job spends the pause on GitHub's machine. That keeps a free machine busy the whole time, so
+  it is limited: a start by hand (Actions, Collect readings, Run workflow) keeps the chain going for 40 runs, about
+  10 hours, and after that it is back to GitHub's own schedule.
+
+A run that finds readings less than 10 minutes old stops without collecting, so two chains cannot run side by side.
 
 ## Phone alerts
 

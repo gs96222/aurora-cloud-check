@@ -1,37 +1,76 @@
 name: Collect readings
 
-# Every 15 minutes: pull the readings, score the forecast against the sensors, and publish the result
-# as a single commit on the data branch, which the page reads from raw.githubusercontent.com.
+# Pulls the readings, scores the forecast against the sensors, and publishes the result as a single commit on
+# the data branch, which the page reads from raw.githubusercontent.com.
+#
+# GitHub's own timer is not dependable for this: on the repository's first day it started one run in eleven
+# hours. So each run starts the next one itself, about 15 minutes later, and the schedule below is only a
+# safety net that restarts the chain if it breaks. See "How the collector keeps running" in the README.
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: collect
-  cancel-in-progress: false
+    inputs:
+      runs_left:
+        description: "Runs still allowed to pause on GitHub's machine (ignored once the wait timer is set)"
+        default: "40"
 
 jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+    # One collection at a time, so a second chain always sees what the first one published.
+    concurrency:
+      group: collect
+      cancel-in-progress: false
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+      at: ${{ steps.done.outputs.at }}
     env:
       REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
     steps:
       - uses: actions/checkout@v4
 
       - name: Fetch the last published data
-        run: git clone --quiet --depth 1 --branch data "$REMOTE" data-out || mkdir data-out
+        run: |
+          # Only start from an empty folder when the data branch really does not exist yet. If it cannot be
+          # reached, stop instead, so a network hiccup never wipes the track record.
+          found=0
+          git ls-remote --exit-code --heads origin data > /dev/null || found=$?
+          if [ "$found" -eq 0 ]; then
+            git clone --quiet --depth 1 --branch data "$REMOTE" data-out
+          elif [ "$found" -eq 2 ]; then
+            mkdir data-out
+          else
+            echo "Could not reach the data branch, so this run stops here."
+            exit 1
+          fi
+
+      - name: Stop here if the readings are still fresh
+        id: gate
+        if: always()
+        run: |
+          # A run started by the chain goes ahead once the readings are 10 minutes old. A run started by the
+          # safety-net schedule waits for 20, which only happens when the chain has stopped. Either way a
+          # second chain finds fresh readings and ends, so two can never run side by side for long.
+          limit=10
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then limit=20; fi
+          last=0
+          if [ -d data-out/.git ]; then last=$(git -C data-out log -1 --format=%ct); fi
+          age=$(( ($(date +%s) - last) / 60 ))
+          echo "Readings were last published $age minutes ago; this run goes ahead from $limit."
+          if [ "$age" -ge "$limit" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Collect
+        if: steps.gate.outputs.go == 'true'
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python3 collector/collect.py data-out
 
       - name: Publish as one commit
+        if: steps.gate.outputs.go == 'true'
         run: |
           cd data-out
           rm -rf .git
@@ -40,3 +79,52 @@ jobs:
           git -c user.name="aurora-collector" -c user.email="aurora-collector@users.noreply.github.com" \
             commit --quiet --message "Readings $(date -u +%Y-%m-%dT%H:%MZ)"
           git push --quiet --force "$REMOTE" data
+
+      - name: Note when this run finished
+        id: done
+        if: always()
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+  again:
+    needs: collect
+    # Also after a failed collection, so that one bad run does not end the chain.
+    if: always() && needs.collect.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A 14-minute wait timer on this environment is what spaces the runs without using a machine.
+    environment: pace
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ needs.collect.outputs.at }}
+          LEFT: ${{ github.event.inputs.runs_left }}
+        run: |
+          now=$(date +%s)
+          waited=$(( now - ${SINCE:-$now} ))
+          left=${LEFT:-0}
+          case "$left" in *[!0-9]*) left=0 ;; esac
+          left=$(( 10#$left ))
+          if [ "$waited" -lt 720 ]; then
+            # No wait timer yet, so the pause has to be spent here, holding one of GitHub's machines. That is
+            # only done for a limited number of runs after a start by hand.
+            if [ "$left" -le 0 ]; then
+              echo "No wait timer and no runs left, so the chain ends here."
+              exit 0
+            fi
+            left=$(( left - 1 ))
+            echo "No wait timer: pausing here for $(( 840 - waited )) seconds. Runs left after this one: $left."
+            sleep $(( 840 - waited ))
+          else
+            echo "The wait timer held this run for $(( waited / 60 )) minutes."
+          fi
+          for try in 1 2 3 4 5; do
+            if gh workflow run collect.yml --repo "$GITHUB_REPOSITORY" --ref main --raw-field runs_left="$left"; then
+              exit 0
+            fi
+            echo "Could not start the next run (try $try of 5)."
+            sleep 30
+          done
+          exit 1
